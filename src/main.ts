@@ -16,6 +16,12 @@ const outline = $('outline');
 let fileName = '無題.wd';
 let handle: FileSystemFileHandle | undefined;
 let dirty = false;
+let docFont = '';
+
+function setDocFont(value: string) {
+  docFont = value;
+  page.style.setProperty('--doc-font', value || null);
+}
 
 const editor = new Editor({
   element: page,
@@ -124,6 +130,7 @@ function newDocument() {
   if (inSource()) toggleSource();
   assets.clear();
   loadMarkdown('');
+  setDocFont('');
   fileName = '無題.wd';
   handle = undefined;
   setDirty(false);
@@ -133,12 +140,17 @@ async function load({ file, handle: fileHandle }: OpenedFile) {
   try {
     const isWd = /\.(wd|zip)$/i.test(file.name);
     let markdown: string;
-    if (isWd) markdown = unpackWd(new Uint8Array(await file.arrayBuffer()), assets);
-    else {
+    let font = '';
+    if (isWd) {
+      const content = unpackWd(new Uint8Array(await file.arrayBuffer()), assets);
+      markdown = content.markdown;
+      font = content.settings.font ?? '';
+    } else {
       markdown = await file.text();
       assets.clear();
     }
     if (inSource()) toggleSource();
+    setDocFont(font);
     loadMarkdown(markdown);
     // .md を開いた場合は、上書きせず .wd として保存する
     fileName = isWd ? file.name : file.name.replace(/\.[^.]*$/, '') + '.wd';
@@ -167,12 +179,13 @@ async function save(as = false) {
   try {
     applySource();
     const saved = editor.state.doc;
-    const data = packWd(docToMarkdown(saved), imagePaths(), assets);
+    const savedFont = docFont;
+    const data = packWd(docToMarkdown(saved), imagePaths(), assets, docFont ? { font: docFont } : {});
     const result = await saveFile(data, fileName, as ? undefined : handle);
     if (!result) return;
     fileName = result.name;
     handle = result.handle;
-    setDirty(editor.state.doc !== saved);
+    setDirty(editor.state.doc !== saved || docFont !== savedFont);
   } catch (e) {
     alert(`保存できませんでした: ${(e as Error).message}`);
   }
@@ -204,6 +217,11 @@ buildRibbon(editor, $('tabs'), $('tools'), {
   exportMarkdown,
   print,
   insertImage,
+  documentFont: () => docFont,
+  setDocumentFont: (value) => {
+    setDocFont(value);
+    setDirty(true);
+  },
   toggleSource,
   toggleOutline: () => {
     outline.hidden = !outline.hidden;

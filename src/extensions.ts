@@ -9,6 +9,7 @@ import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { assets } from './assets';
+import { cssValue } from './css';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -43,7 +44,7 @@ function rawStyle(el: HTMLElement, property: string): string | null {
     const colon = declaration.indexOf(':');
     if (declaration.slice(0, colon).trim().toLowerCase() === property) value = declaration.slice(colon + 1).trim();
   }
-  return value || null;
+  return value ? cssValue(property, value) : null;
 }
 
 const styleAttribute = (name: string, property: string) => ({

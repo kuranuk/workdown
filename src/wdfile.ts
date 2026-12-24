@@ -10,9 +10,20 @@ import type { AssetStore } from './assets';
 export const FORMAT = 'workdown';
 export const VERSION = 1;
 
-export function packWd(markdown: string, imagePaths: Iterable<string>, store: AssetStore): Uint8Array {
+/** 本文以外の文書全体の設定 */
+export interface Settings {
+  /** 本文の既定フォント (CSS の font-family) */
+  font?: string;
+}
+
+export function packWd(
+  markdown: string,
+  imagePaths: Iterable<string>,
+  store: AssetStore,
+  settings: Settings = {},
+): Uint8Array {
   const files: Zippable = {
-    'manifest.json': strToU8(JSON.stringify({ format: FORMAT, version: VERSION }, null, 2)),
+    'manifest.json': strToU8(JSON.stringify({ format: FORMAT, version: VERSION, ...settings }, null, 2)),
     'document.md': strToU8(markdown),
   };
   for (const src of imagePaths) {
@@ -29,16 +40,15 @@ export function packWd(markdown: string, imagePaths: Iterable<string>, store: As
   return zipSync(files);
 }
 
-export function unpackWd(bytes: Uint8Array, store: AssetStore): string {
+export function unpackWd(bytes: Uint8Array, store: AssetStore): { markdown: string; settings: Settings } {
   const files = unzipSync(bytes);
   if (!files['document.md']) throw new Error('document.md がありません');
-  if (files['manifest.json']) {
-    const manifest = JSON.parse(strFromU8(files['manifest.json']));
-    if (manifest.version > VERSION) throw new Error('新しいバージョンで作られたファイルです');
-  }
+  const manifest = files['manifest.json'] ? JSON.parse(strFromU8(files['manifest.json'])) : {};
+  if (manifest.version > VERSION) throw new Error('新しいバージョンで作られたファイルです');
+  const settings: Settings = typeof manifest.font === 'string' ? { font: manifest.font } : {};
   store.clear();
   for (const [path, data] of Object.entries(files)) {
     if (path.startsWith('images/') && !path.endsWith('/')) store.set(path, data);
   }
-  return strFromU8(files['document.md']);
+  return { markdown: strFromU8(files['document.md']), settings };
 }

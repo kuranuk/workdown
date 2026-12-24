@@ -1,5 +1,7 @@
 /** Word 風のリボン (タブ + ボタン)。表の中にカーソルがあると「表」タブが現れる */
 import type { ChainedCommands, Editor } from '@tiptap/core';
+import { cssValue } from './css';
+import { availableFonts, canListLocalFonts, fontLabel, fontValue, localFonts, type Font } from './fonts';
 
 export interface Actions {
   newDocument(): void;
@@ -9,6 +11,8 @@ export interface Actions {
   exportMarkdown(): void;
   print(): void;
   insertImage(): void;
+  documentFont(): string;
+  setDocumentFont(value: string): void;
   toggleSource(): void;
   toggleOutline(): void;
   setZoom(zoom: number): void;
@@ -71,6 +75,62 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
     box.append(main, input, button('×', `${title}を解除`, onClear));
     return box;
   }
+
+  // フォント欄は「文字」と「文書全体」で同じ一覧を使う
+  let fonts = availableFonts();
+  const fontSelects: (() => void)[] = [];
+
+  function fontSelect(title: string, defaultLabel: string, onChange: (v: string) => void, value: () => string) {
+    const s = el('select', 'font');
+    s.title = title;
+    const show = () => {
+      const current = value();
+      // 一覧にない書体が使われている文書でも、名前を表示する
+      if (current && !Array.from(s.options).some((o) => o.value === current))
+        s.add(new Option(fontLabel(current), current), 1);
+      s.value = current;
+    };
+    const fill = () => {
+      s.replaceChildren(new Option(defaultLabel, ''), ...fonts.map((f) => new Option(f.label, f.value)));
+      if (canListLocalFonts()) s.add(new Option('PC の全フォントを読み込む…', ':load'));
+      s.add(new Option('フォント名を指定…', ':name'));
+      show();
+    };
+    s.onchange = async () => {
+      const picked = s.value;
+      if (picked === ':load') {
+        try {
+          const all = await localFonts();
+          if (!all.length) throw new Error();
+          const known = new Set(fonts.map((f) => f.value));
+          fonts = [...fonts, ...all.filter((f: Font) => !known.has(f.value))];
+          fontSelects.forEach((f) => f());
+        } catch {
+          alert('フォントの一覧を取得できませんでした。「フォント名を指定…」をお使いください。');
+          show();
+        }
+      } else if (picked === ':name') {
+        const name = prompt('フォント名')?.trim();
+        if (name) onChange(fontValue([name]));
+        show();
+      } else onChange(picked);
+    };
+    fontSelects.push(fill);
+    syncs.push(show);
+    fill();
+    return s;
+  }
+
+  const line = (...items: HTMLElement[]) => {
+    const row = el('div', 'row');
+    row.append(...items);
+    return row;
+  };
+  const stack = (...rows: HTMLElement[]) => {
+    const box = el('div');
+    box.append(...rows);
+    return box;
+  };
 
   const group = (name: string, ...items: HTMLElement[]) => {
     const g = el('div', 'group');
@@ -163,9 +223,9 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
       ),
       group(
         'フォント',
-        select(
-          'フォント',
-          [['', '既定のフォント'], ['serif', '明朝'], ['sans-serif', 'ゴシック'], ['monospace', '等幅']],
+        fontSelect(
+          '選択した文字のフォント',
+          '(本文と同じ)',
           (v) => (v ? chain().setFontFamily(v).run() : chain().unsetFontFamily().run()),
           () => editor.getAttributes('textStyle').fontFamily ?? '',
         ),
@@ -181,26 +241,44 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
         command('S', '取り消し線', (c) => c.toggleStrike(), () => editor.isActive('strike')),
         command('x²', '上付き', (c) => c.unsetSubscript().toggleSuperscript(), () => editor.isActive('superscript')),
         command('x₂', '下付き', (c) => c.unsetSuperscript().toggleSubscript(), () => editor.isActive('subscript')),
-        color('A', '文字色', '#d32f2f', (v) => chain().setColor(v).run(), () => chain().unsetColor().run()),
+        color('A', '文字色', '#d32f2f', (v) => chain().setColor(cssValue('color', v)).run(), () => chain().unsetColor().run()),
         color('蛍', '蛍光ペン', '#fff176', (v) => chain().setHighlight({ color: v }).run(), () => chain().unsetHighlight().run()),
         command('書式クリア', '書式をすべて解除', (c) => c.unsetAllMarks().clearNodes()),
       ),
       group(
+        '本文全体',
+        fontSelect(
+          '文書全体の基本フォント',
+          '既定のフォント',
+          (v) => {
+            actions.setDocumentFont(v);
+            sync();
+          },
+          () => actions.documentFont(),
+        ),
+      ),
+      group(
         '段落',
-        command('• 箇条書き', '箇条書き', (c) => c.toggleBulletList(), () => editor.isActive('bulletList')),
-        command('1. 番号', '段落番号', (c) => c.toggleOrderedList(), () => editor.isActive('orderedList')),
-        command('☑', 'チェックリスト', (c) => c.toggleTaskList(), () => editor.isActive('taskList')),
-        command('→', 'インデントを増やす (Tab)', (c) =>
-          c.sinkListItem(editor.isActive('taskItem') ? 'taskItem' : 'listItem'),
+        stack(
+          line(
+            command('• 箇条書き', '箇条書き', (c) => c.toggleBulletList(), () => editor.isActive('bulletList')),
+            command('1. 番号', '段落番号', (c) => c.toggleOrderedList(), () => editor.isActive('orderedList')),
+            command('☑', 'チェックリスト', (c) => c.toggleTaskList(), () => editor.isActive('taskList')),
+            command('→', 'インデントを増やす (Tab)', (c) =>
+              c.sinkListItem(editor.isActive('taskItem') ? 'taskItem' : 'listItem'),
+            ),
+            command('←', 'インデントを減らす (Shift+Tab)', (c) =>
+              c.liftListItem(editor.isActive('taskItem') ? 'taskItem' : 'listItem'),
+            ),
+          ),
+          line(
+            align('left', '左', '左揃え'),
+            align('center', '中央', '中央揃え'),
+            align('right', '右', '右揃え'),
+            align('justify', '両端', '両端揃え'),
+            command('❝ 引用', '引用', (c) => c.toggleBlockquote(), () => editor.isActive('blockquote')),
+          ),
         ),
-        command('←', 'インデントを減らす (Shift+Tab)', (c) =>
-          c.liftListItem(editor.isActive('taskItem') ? 'taskItem' : 'listItem'),
-        ),
-        align('left', '左', '左揃え'),
-        align('center', '中央', '中央揃え'),
-        align('right', '右', '右揃え'),
-        align('justify', '両端', '両端揃え'),
-        command('❝ 引用', '引用', (c) => c.toggleBlockquote(), () => editor.isActive('blockquote')),
       ),
     ],
     挿入: [
@@ -258,7 +336,7 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
           '塗り',
           'セルの塗りつぶし',
           '#dbe9f7',
-          (v) => chain().setCellAttribute('backgroundColor', v).run(),
+          (v) => chain().setCellAttribute('backgroundColor', cssValue('background-color', v)).run(),
           () => chain().setCellAttribute('backgroundColor', null).run(),
         ),
       ),
@@ -286,12 +364,12 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
   tabButtons.get('表')!.classList.add('context');
   show(current);
 
-  const sync = () => {
+  function sync() {
     const inTable = editor.isActive('table');
     tabButtons.get('表')!.hidden = !inTable;
     if (!inTable && current === '表') show('ホーム');
     syncs.forEach((s) => s());
-  };
+  }
   editor.on('transaction', sync);
   sync();
 }
