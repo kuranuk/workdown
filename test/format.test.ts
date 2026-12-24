@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+import { getSchema } from '@tiptap/core';
+import { unzipSync } from 'fflate';
+import { describe, expect, it } from 'vitest';
+import { AssetStore } from '../src/assets';
+import { extensions } from '../src/extensions';
+import { docToMarkdown, markdownToDoc } from '../src/markdown';
+import { packWd, unpackWd } from '../src/wdfile';
+
+const schema = getSchema(extensions());
+
+const text = (t: string, ...marks: object[]) => ({ type: 'text', text: t, ...(marks.length ? { marks } : {}) });
+const p = (...content: object[]) => ({ type: 'paragraph', content });
+const cell = (type: string, t: string, attrs = {}) => ({ type, attrs, content: [p(text(t))] });
+const row = (...content: object[]) => ({ type: 'tableRow', content });
+const table = (...content: object[]) => ({ type: 'table', content });
+const list = (type: string, item: string, t: string, attrs = {}) => ({
+  type,
+  content: [{ type: item, attrs, content: [p(text(t))] }],
+});
+
+function roundTrip(...content: object[]) {
+  const doc = schema.nodeFromJSON({ type: 'doc', content });
+  const markdown = docToMarkdown(doc);
+  expect(markdownToDoc(markdown, schema).toJSON()).toEqual(doc.toJSON());
+  return markdown;
+}
+
+describe('Markdown 変換', () => {
+  it('単純な表は GFM の表になる', () => {
+    const md = roundTrip(table(row(cell('tableHeader', '品名'), cell('tableHeader', 'a|b')), row(cell('tableCell', 'りんご'), cell('tableCell', '100'))));
+    expect(md).toContain('| 品名 | a\\|b |');
+    expect(md).not.toContain('<table');
+  });
+
+  it('結合・塗りのある表は HTML で保持する', () => {
+    const md = roundTrip(
+      table(
+        row(cell('tableHeader', '見出し', { colspan: 2 })),
+        row(cell('tableCell', 'A', { backgroundColor: 'rgb(219, 233, 247)' }), cell('tableCell', 'B', { colwidth: [120] })),
+      ),
+    );
+    expect(md).toContain('<table');
+  });
+
+  it('日本語に隣接する太字が壊れない', () => {
+    roundTrip(p(text('これは'), text('「重要」', { type: 'bold' }), text('です')));
+  });
+
+  it('書式・揃え・記号', () => {
+    const md = roundTrip(
+      { type: 'heading', attrs: { level: 2 }, content: [text('題名')] },
+      { type: 'paragraph', attrs: { textAlign: 'center' }, content: [text('中央')] },
+      p(text('<b>タグ</b> &amp; *記号* [x]')),
+      p(text('赤', { type: 'textStyle', attrs: { color: '#d32f2f' } }), text('下線', { type: 'underline' }), text('x`y', { type: 'code' })),
+      { type: 'paragraph' },
+      { type: 'pageBreak' },
+      { type: 'codeBlock', content: [text('a\n\n```\nb')] },
+    );
+    expect(md).toContain('## 題名');
+    expect(md).toContain('<span style="color: #d32f2f">赤</span>');
+  });
+
+  it('リスト', () => {
+    const md = roundTrip(
+      list('bulletList', 'listItem', 'あ'),
+      list('bulletList', 'listItem', 'い'),
+      list('orderedList', 'listItem', 'う'),
+      list('taskList', 'taskItem', 'え', { checked: true }),
+    );
+    expect(md).toContain('- [x] え');
+  });
+
+  it('画像 (幅指定あり・なし)', () => {
+    const md = roundTrip(
+      p({ type: 'image', attrs: { src: 'images/a.png', alt: '図' } }),
+      p({ type: 'image', attrs: { src: 'images/a.png', alt: '図', width: 200 } }),
+    );
+    expect(md).toContain('![図](images/a.png)');
+    expect(md).toContain('width="200"');
+  });
+
+  it('危険な HTML は取り込まない', () => {
+    const doc = markdownToDoc('<script>alert(1)</script>\n\n<img src="x" onerror="alert(1)">\n\n[a](javascript:alert(1))', schema);
+    const json = JSON.stringify(doc.toJSON());
+    expect(json).not.toMatch(/alert\(1\)"|onerror|"type":"link"/);
+    expect(docToMarkdown(doc)).not.toMatch(/<script|onerror/);
+  });
+});
+
+describe('.wd ファイル', () => {
+  it('本文と参照中の画像だけを zip に入れ、読み戻せる', () => {
+    const store = new AssetStore();
+    const used = store.add('写真 1.png', 'image/png', new Uint8Array([1, 2, 3]));
+    store.add('unused.png', 'image/png', new Uint8Array([4]));
+    const bytes = packWd('# 本文\n', [used, 'https://example.com/x.png'], store);
+    expect(Object.keys(unzipSync(bytes)).sort()).toEqual([used, 'document.md', 'manifest.json'].sort());
+
+    const other = new AssetStore();
+    expect(unpackWd(bytes, other)).toBe('# 本文\n');
+    expect(other.get(used)).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it('同名の別画像は連番、同じ画像は使い回す', () => {
+    const store = new AssetStore();
+    const a = store.add('a.png', 'image/png', new Uint8Array([1]));
+    expect(store.add('a.png', 'image/png', new Uint8Array([1]))).toBe(a);
+    expect(store.add('a.png', 'image/png', new Uint8Array([2]))).toBe('images/a-2.png');
+  });
+});
