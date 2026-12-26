@@ -61,16 +61,23 @@ export class AssetStore {
     }
   }
 
-  /** <img> に渡す URL。埋め込み画像でなければそのまま返す */
-  url(src: string): string {
+  /** 文書に書かれた画像の場所に対応する、埋め込み画像のパス */
+  resolve(src: string): string | null {
     let path = src;
     try {
       path = decodeURI(src);
     } catch {
       /* そのまま使う */
     }
-    const data = this.files.get(path);
-    if (!data) return src;
+    // :imagesdir: images を使う文書では「images/」が省略される
+    return [path, `images/${path}`].find((p) => this.files.has(p)) ?? null;
+  }
+
+  /** <img> に渡す URL。埋め込み画像でなければそのまま返す */
+  url(src: string): string {
+    const path = this.resolve(src);
+    if (!path) return src;
+    const data = this.files.get(path)!;
     let url = this.urls.get(path);
     if (!url) {
       url = URL.createObjectURL(new Blob([data.slice()], { type: MIME[extOf(path)] }));

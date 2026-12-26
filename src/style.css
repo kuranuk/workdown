@@ -80,6 +80,14 @@ main { flex: 1; display: flex; min-height: 0; }
 .wd-toc a { display: block; cursor: pointer; }
 .wd-toc a:hover { color: #2b579a; text-decoration: underline; }
 
+.tiptap dl { margin: .5em 0; }
+.tiptap dt { font-weight: 600; }
+.tiptap dt:empty::before { content: "用語"; color: #aaa; font-weight: 400; }
+.tiptap dd { margin: 0 0 .5em 2em; }
+.tiptap dd > :last-child { margin-bottom: 0; }
+.tiptap [data-target] { margin: .7em 0; padding: 4px 10px; border: 1px dashed #7a5cb8; border-radius: 4px; }
+.tiptap [data-target]::before { content: attr(data-label); display: block; font: 8pt system-ui, sans-serif; color: #7a5cb8; user-select: none; }
+.tiptap [data-target] > :last-child { margin-bottom: 0; }
 .tiptap [data-asciidoc] { margin: .7em 0; padding: 6px 12px; border: 1px dashed #999; background: #fafafa; font: 9.5pt/1.6 ui-monospace, monospace; white-space: pre-wrap; }
 .tiptap [data-asciidoc]::before { content: "AsciiDoc (原文のまま保存します)"; display: block; font: 8pt system-ui, sans-serif; color: #888; user-select: none; }
 .tiptap [data-admonition] { display: flex; flex-direction: column; margin: .7em 0; padding: 6px 12px; border-left: 4px solid #2b579a; background: #f2f6fc; }

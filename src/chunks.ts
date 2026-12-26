@@ -19,24 +19,58 @@ function continuesList(chunk: string[], next: string): boolean {
   return MARKER.test(first) ? MARKER.test(next) : LIST.test(first) && LIST.test(next);
 }
 
-export function splitSource(source: string): string[] {
-  const lines = source.replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/[ \t]+$/, ''));
-  const chunks: string[] = [];
+/** ifdef::名前[] 〜 endif::[] だけでできたブロックなら、指定と中身を返す */
+export function parseConditional(chunk: string) {
+  const lines = chunk.split('\n').map((l) => l.replace(/[ \t]+$/, ''));
+  const start = /^(ifdef|ifndef)::([^\s[\]]+)\[\]$/.exec(lines[0]);
+  if (!start || lines.length < 3) return null;
+  const [, directive, target] = start;
+  // 最初の指定に対応する endif が最後の行であること
+  let depth = 0;
+  const end = lines.findIndex((line) => {
+    if (CONDITION_START.test(line)) depth++;
+    else if (CONDITION_END.test(line)) depth--;
+    return depth === 0;
+  });
+  if (end !== lines.length - 1 || ![`endif::[]`, `endif::${target}[]`].includes(lines[end])) return null;
+  return { directive, target, spaced: !lines[1], inner: lines.slice(1, end).join('\n') };
+}
+
+/** 原文の一部。text は行末の空白も含めて原文のまま、gap は直前の改行 */
+export interface Chunk {
+  text: string;
+  gap: string;
+}
+
+export function splitSource(source: string): { chunks: Chunk[]; tail: string } {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  const chunks: Chunk[] = [];
   let chunk: string[] = [];
+  let start = 0;
+  let end = -1; // 直前のブロックの最後の行
   const stack: string[] = [];
   let conditions = 0;
   let header = false;
+  const trimmed = (l: string) => l.replace(/[ \t]+$/, '');
   const flush = () => {
-    while (chunk.length && !chunk[chunk.length - 1]) chunk.pop();
-    if (chunk.length) chunks.push(chunk.join('\n'));
+    while (chunk.length && !trimmed(chunk[chunk.length - 1])) chunk.pop();
+    if (chunk.length) {
+      chunks.push({ text: chunk.join('\n'), gap: '\n'.repeat(chunks.length ? start - end : start) });
+      end = start + chunk.length - 1;
+    }
     chunk = [];
     header = false;
   };
+  const add = (line: string, i: number) => {
+    if (!chunk.length) start = i;
+    chunk.push(line);
+  };
 
-  lines.forEach((line, i) => {
+  lines.forEach((raw, i) => {
+    const line = trimmed(raw);
     const open = stack[stack.length - 1];
     if (open !== undefined) {
-      chunk.push(line);
+      add(raw, i);
       if (line === open || (open.startsWith('```') && line === '```')) stack.pop();
       else if (!VERBATIM.test(open) && DELIMITER.test(line)) stack.push(line);
       return;
@@ -44,22 +78,22 @@ export function splitSource(source: string): string[] {
     if (!line) {
       if (!chunk.length) return;
       // 空行で区切られていても、リストは続く
-      const next = lines.slice(i + 1).find((l) => l);
-      if (conditions || (!header && next && continuesList(chunk, next))) chunk.push(line);
+      const next = lines.slice(i + 1).map(trimmed).find((l) => l);
+      if (conditions || (!header && next && continuesList(chunk, next))) add(raw, i);
       else flush();
       return;
     }
     // 文書の先頭の「= 題名」と、続く著者や属性の行はまとめて扱う
     if (!chunks.length && !chunk.length && /^= \S/.test(line)) header = true;
-    const headingStart = !header && !conditions && HEADING.test(line) && chunk.every((l) => PREFIX.test(l));
-    chunk.push(line);
+    const headingStart = !header && !conditions && HEADING.test(line) && chunk.every((l) => PREFIX.test(trimmed(l)));
+    add(raw, i);
     if (DELIMITER.test(line)) stack.push(line);
     else if (CONDITION_START.test(line)) conditions++;
     else if (CONDITION_END.test(line)) conditions = Math.max(0, conditions - 1);
     else if (headingStart) flush();
   });
   flush();
-  return chunks;
+  return { chunks, tail: '\n'.repeat(Math.max(0, lines.length - 1 - end)) };
 }
 
 /** 書き換えても表示が変わらず、見比べても失われたことが分からないマクロ (相互参照、数式、索引など) */
@@ -68,7 +102,8 @@ const HIDDEN_MACRO = /<<[^<>]+>>|\b(xref|stem|latexmath|asciimath|icon|indexterm
 /** 表示結果に現れないため、見比べても失われたことが分からない記法があるか */
 export function hasHiddenSyntax(chunk: string): boolean {
   let verbatim: string | null = null;
-  const found = chunk.split('\n').some((line) => {
+  const found = chunk.split('\n').some((raw) => {
+    const line = raw.replace(/[ \t]+$/, '');
     // 取り込みと条件分岐は、コードブロックの中でも解釈される
     if (/^(include|ifdef|ifndef|ifeval|endif)::/.test(line)) return true;
     if (verbatim) {

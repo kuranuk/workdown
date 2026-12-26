@@ -4,6 +4,7 @@ import { NodeSelection, Selection } from '@tiptap/pm/state';
 import { cssValue } from './css';
 import { canUseFolders } from './files';
 import { ADMONITIONS, type AdmonitionKind } from './word';
+import { conditionLabel } from './blocks';
 import { availableFonts, canListLocalFonts, fontLabel, fontValue, localFonts, type Font } from './fonts';
 
 export interface Actions {
@@ -215,6 +216,41 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
     chain().insertContentAt(to, { type: 'footnote', attrs: { text } }).run();
   }
 
+  function insertTerm() {
+    chain()
+      .insertContent({
+        type: 'descriptionList',
+        content: [
+          { type: 'descriptionItem', content: [{ type: 'descriptionTerm' }, { type: 'descriptionDetails', content: [{ type: 'paragraph' }] }] },
+        ],
+      })
+      .command(({ tr }) => {
+        // カーソルを挿入した用語の中に置く
+        let target = -1;
+        tr.doc.descendants((node, pos) => {
+          if (node.type.name === 'descriptionTerm' && !node.childCount && pos < tr.selection.from) target = pos + 1;
+        });
+        if (target >= 0) tr.setSelection(Selection.near(tr.doc.resolve(target), 1));
+        return true;
+      })
+      .run();
+  }
+
+  function editCondition() {
+    const inside = editor.isActive('conditional');
+    const current = editor.getAttributes('conditional');
+    const name = prompt(
+      '条件にする属性名 (「!」を付けると、定義されていないとき。空欄で条件を解除)',
+      inside ? `${current.directive === 'ifndef' ? '!' : ''}${current.target}` : 'env-github',
+    );
+    if (name === null) return;
+    const target = name.trim().replace(/^!/, '').replace(/[\s[\]]/g, '');
+    const attrs = { directive: name.trim().startsWith('!') ? 'ifndef' : 'ifdef', target };
+    if (!target) chain().lift('conditional').run();
+    else if (inside) chain().updateAttributes('conditional', attrs).run();
+    else if (!chain().wrapIn('conditional', attrs).run()) alert(`ここには置けません (${conditionLabel(attrs.directive, target)})`);
+  }
+
   function editCaption(type: 'table' | 'image', label: string) {
     const text = prompt(`${label} (空欄で削除)`, editor.getAttributes(type).caption ?? '');
     if (text !== null) chain().updateAttributes(type, { caption: text.trim() || null }).run();
@@ -333,6 +369,8 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
       ),
       group(
         '参考',
+        button('用語', '用語と説明の一覧を挿入', insertTerm),
+        button('条件', '選んだ段落を ifdef / ifndef の範囲にする', editCondition, () => editor.isActive('conditional')),
         command('目次', '見出しから目次を作る', (c) => moveAfter(c.insertContent({ type: 'toc' }))),
         button('脚注', '脚注を挿入', insertFootnote),
         select(

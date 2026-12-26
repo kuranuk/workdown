@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { Node as PMNode } from '@tiptap/pm/model';
 import { getSchema } from '@tiptap/core';
 import { describe, expect, it } from 'vitest';
 import { asciidocToDoc, docToAsciidoc } from '../src/asciidoc';
@@ -7,6 +8,8 @@ import { cssValue } from '../src/css';
 import { extensions } from '../src/extensions';
 
 const schema = getSchema(extensions());
+/** 原文との対応を外し、書き出しを組み立て直させる */
+const rebuild = (doc: PMNode) => schema.nodeFromJSON(doc.toJSON());
 
 const text = (t: string, ...marks: object[]) => ({ type: 'text', text: t, ...(marks.length ? { marks } : {}) });
 const mark = (type: string, attrs?: object) => ({ type, ...(attrs ? { attrs } : {}) });
@@ -211,9 +214,10 @@ describe('AsciiDoc: 対応していない記法', () => {
     属性の参照: '{product} です',
     コメント: '// 行コメント\n本文',
     ブロックコメント: '////\n\nコメント\n\n////',
-    条件分岐: 'ifdef::env-github[]\n\nGitHubのみ\n\nendif::[]',
+    式の条件: 'ifeval::[1 > 0]\n\n本文\n\nendif::[]',
+    一行の条件: 'ifdef::env-github[GitHubのみ]',
     取り込み: 'include::part.adoc[]',
-    定義リスト: '用語:: 説明\n\n別の用語:: 別の説明',
+    質問形式: '[qanda]\n質問:: 回答',
     例: '====\n例\n====',
     サイドバー: '.補足\n****\n内容\n****',
     整形済み: '....\nliteral\n....',
@@ -236,11 +240,11 @@ describe('AsciiDoc: 対応していない記法', () => {
 
   it.each(Object.entries(cases))('%s を原文のまま保つ', async (_name, source) => {
     const doc = await asciidocToDoc(source, schema);
-    expect(await docToAsciidoc(doc)).toBe(`${source}\n`);
+    expect(await docToAsciidoc(doc)).toBe(source);
   });
 
   it('前後を編集できる内容にしても、原文は変わらない', async () => {
-    const source = '== 見出し\n\n本文です。\n\n// メモ\n\n* a\n* b\n\n用語:: 説明\n';
+    const source = '== 見出し\n\n本文です。\n\n// メモ\n\n* a\n* b\n\n[qanda]\n質問:: 回答\n';
     const doc = await asciidocToDoc(source, schema);
     expect(doc.content.content.map((n) => n.type.name)).toEqual(['heading', 'paragraph', 'asciidoc', 'bulletList', 'asciidoc']);
     expect(await docToAsciidoc(doc)).toBe(source);
@@ -257,6 +261,108 @@ describe('AsciiDoc: 対応していない記法', () => {
     const out = await docToAsciidoc(next);
     expect(out.startsWith('= 文書\n著者\n:toc: macro\n')).toBe(true);
     expect(await docToAsciidoc(await asciidocToDoc(out, schema))).toBe(out);
+  });
+});
+
+describe('AsciiDoc: 画像・用語・条件', () => {
+  const types = async (source: string) => (await asciidocToDoc(source, schema)).content.content.map((n) => n.type.name);
+  const unchanged = async (source: string) =>
+    expect(await docToAsciidoc(await asciidocToDoc(source, schema))).toBe(source);
+
+  it('画像だけの行はブロックの画像で、高さと位置を保つ', async () => {
+    const doc = await asciidocToDoc('image::images/a.png[図,300,200,align=center]', schema);
+    const paragraph = doc.firstChild!;
+    expect(paragraph.attrs.textAlign).toBe('center');
+    expect(paragraph.firstChild!.attrs).toMatchObject({ width: 300, height: 200 });
+    expect(await docToAsciidoc(rebuild(doc))).toBe('[.text-center]\nimage::images/a.png[図,width=300,height=200]\n');
+    expect(await types('image:images/a.png[図]')).toEqual(['paragraph']);
+  });
+
+  it('用語', async () => {
+    const source = '用語:: 説明\nAPI:: 接続の窓口\n+\n二段落目\n* 項目\n別名::\nもう一つの名前:: 共通の説明';
+    expect(await types(source)).toEqual(['descriptionList']);
+    const out = await docToAsciidoc(rebuild(await asciidocToDoc(source, schema)));
+    expect(out).toContain('API:: 接続の窓口\n+\n二段落目');
+    expect(out).toContain('別名::\nもう一つの名前:: 共通の説明');
+    expect((await asciidocToDoc(out, schema)).toJSON()).toEqual((await asciidocToDoc(source, schema)).toJSON());
+  });
+
+  it('入れ子の用語と記号を含む用語', async () => {
+    const term = (t: string, ...rest: object[]) => ({
+      type: 'descriptionItem',
+      content: [
+        { type: 'descriptionTerm', content: [text(t)] },
+        { type: 'descriptionDetails', content: [p(text('説明')), ...rest] },
+      ],
+    });
+    await native({ type: 'descriptionList', content: [term('a::b', { type: 'descriptionList', content: [term('子')] })] });
+  });
+
+  it.each([
+    'ifdef::env-github[]\n\nGitHubのみ\n\nendif::[]',
+    'ifndef::env-github[]\n== 見出し\n\n本文\nendif::[]',
+    'ifdef::a[]\n\nifdef::b[]\n\n両方\n\nendif::[]\n\n用語:: 説明\n\nendif::[]',
+    'ifdef::env-github[]\n:tip-caption: T\nendif::[]',
+  ])('条件の中身を保つ: %s', async (source) => {
+    expect(await types(source)).toEqual(['conditional']);
+    await unchanged(source);
+  });
+
+  it('条件の中身は画面で編集できる', async () => {
+    const doc = await asciidocToDoc('ifdef::env-github[]\n\nGitHubのみ\n\nendif::[]', schema);
+    expect(doc.firstChild!.firstChild!.type.name).toBe('paragraph');
+    expect(doc.firstChild!.attrs).toMatchObject({ directive: 'ifdef', target: 'env-github' });
+  });
+});
+
+describe('AsciiDoc: 編集していない部分は原文のまま', () => {
+  const source = [
+    '// 先頭のメモ',
+    '= 題名',
+    '',
+    '',
+    '== 見出し',
+    '*太字* と _斜体_ と https://example.com[リンク]',
+    '折り返した行',
+    '',
+    '',
+    '[WARNING]',
+    '====',
+    '危険',
+    '====',
+    '',
+    '- 一',
+    '- 二',
+    '',
+    '.表',
+    '|===',
+    '| a | b',
+    '|===',
+    '',
+    'ifdef::x[]',
+    '* 条件内',
+    'endif::x[]',
+    '',
+    '末尾  ',
+    '',
+  ].join('\n');
+
+  it.each([
+    ['そのまま', source],
+    ['CRLF', source.replace(/\n/g, '\r\n')],
+    ['末尾の改行なし', source.trimEnd()],
+    ['このアプリの属性行', ':toc: macro\n:toc-title: 目次\n:toclevels: 3\n\ntoc::[]\n\n本文\n'],
+    ['先頭の空行', '\n\n本文\n'],
+    ['属性だけの行', '本文\n\n[.lead]\n'],
+  ])('%s', async (_name, text) => {
+    expect(await docToAsciidoc(await asciidocToDoc(text, schema))).toBe(text);
+  });
+
+  it('編集した段落だけが書き換わる', async () => {
+    const doc = await asciidocToDoc(source, schema);
+    const index = doc.content.content.findIndex((n) => n.textContent === '末尾');
+    const edited = doc.content.replaceChild(index, schema.nodes.paragraph.create(null, schema.text('直した')));
+    expect(await docToAsciidoc(doc.copy(edited))).toBe(source.replace('末尾  ', '直した'));
   });
 });
 

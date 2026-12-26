@@ -131,9 +131,8 @@ function refresh() {
 const inSource = () => !source.hidden;
 
 function setContent(doc: PMNode) {
-  editor.commands.setContent(doc.toJSON(), { emitUpdate: false });
-  // 前の文書に「元に戻す」で戻れないよう、履歴を作り直す
-  editor.view.updateState(EditorState.create({ doc: editor.state.doc, plugins: editor.state.plugins }));
+  // 読み込んだノードをそのまま使う (原文との対応を保つ)。前の文書へ「元に戻す」はできないようにする
+  editor.view.updateState(EditorState.create({ doc, plugins: editor.state.plugins }));
   editor.view.dispatch(editor.state.tr); // リボンの表示を更新する
   refresh();
 }
@@ -144,7 +143,7 @@ async function applySource() {
   const text = source.value;
   const doc = await asciidocToDoc(text, editor.schema);
   source.defaultValue = text;
-  editor.commands.setContent(doc.toJSON());
+  editor.view.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content));
 }
 
 function showSource(show: boolean) {
@@ -244,7 +243,7 @@ async function saveToFolder() {
 function imagePaths() {
   const paths = new Set<string>();
   editor.state.doc.descendants((node) => {
-    if (node.type.name === 'image') paths.add(node.attrs.src);
+    if (node.type.name === 'image') paths.add(assets.resolve(node.attrs.src) ?? node.attrs.src);
     // 原文のブロックから参照している画像も残す
     if (node.type.name === 'asciidoc') {
       const referred = assets.paths().filter((path) => node.textContent.includes(path.slice('images/'.length)));

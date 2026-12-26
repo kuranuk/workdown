@@ -2,10 +2,11 @@
  * 文書 <-> AsciiDoc の変換。
  * 書き出した結果は読み戻して照合し、記法で正しく表せないブロックだけを HTML の埋め込みにする。
  * 読み込みでは、画面の機能で書き戻せない記法を「AsciiDoc ブロック」として原文のまま持つ。
+ * 編集していないブロックは、読み込んだ原文をそのまま書き戻す。
  */
 import { Html5Converter, load, LoggerManager, NullLogger, type AbstractBlock } from '@asciidoctor/core';
 import { DOMSerializer, Fragment, type Mark, type Node as PMNode, type Schema } from '@tiptap/pm/model';
-import { hasHiddenSyntax, splitSource } from './chunks';
+import { hasHiddenSyntax, parseConditional, splitSource } from './chunks';
 import { parseBody, toDoc, toTaskList } from './html';
 import { canonicalize, columnWidths } from './tables';
 import { TOC_LEVELS } from './word';
@@ -109,6 +110,23 @@ function normalize(body: HTMLElement) {
     caption.parentElement!.setAttribute('data-caption', caption.textContent!.trim());
     caption.remove();
   });
+  all('div.dlist').forEach((div) => {
+    const dl = div.querySelector(':scope > dl');
+    if (!dl) return;
+    let item: Element | null = null;
+    for (const child of Array.from(dl.children)) {
+      if (!item || (child.tagName === 'DT' && item.lastElementChild?.tagName === 'DD')) {
+        item = doc.createElement('div');
+        item.setAttribute('data-ditem', '');
+        dl.insertBefore(item, child);
+      }
+      item.append(child);
+    }
+    dl.querySelectorAll(':scope > div[data-ditem]').forEach((el) => {
+      if (!el.querySelector(':scope > dd')) el.append(doc.createElement('dd'));
+    });
+    div.replaceWith(dl);
+  });
   all('div.imageblock').forEach((block) => {
     const img = block.querySelector('img');
     if (!img) return;
@@ -155,6 +173,11 @@ function normalize(body: HTMLElement) {
 async function rendered(source: string): Promise<string> {
   const html = await (await load(source, loadOptions())).convert();
   return html
+    // タイトルのない画像は、段落に置いた画像と同じとみなす
+    .replace(
+      /<div class="imageblock( text-\w+)?">\s*<div class="content">\s*(<img[^>]*>)\s*<\/div>\s*<\/div>/g,
+      '<div class="paragraph$1"> <p><span class="image">$2</span></p> </div>',
+    )
     // 注記の中の段落が1つだけなら「NOTE: 本文」の形と同じとみなす
     .replace(/(<td class="content">)\s*<div class="paragraph">\s*<p>((?:(?!<\/p>)[\s\S])*)<\/p>\s*<\/div>(\s*<\/td>)/g, '$1 $2 $3')
     .replace(/&#(169|174|8482|8212|8201|8203|8230|8594|8658|8592|8656|8217);/g, (_m, code) => String.fromCodePoint(Number(code)))
@@ -190,26 +213,78 @@ async function editable(chunk: string, schema: Schema): Promise<PMNode[] | null>
   // このアプリが書いたとおりなら、読み戻しの確認は要らない
   for (const level of [0, 1, 2] as const) {
     try {
-      if (blocks(doc, context(level)) === chunk) return nodes;
+      if (blocks(doc, context(level)) === chunk.trimEnd()) return nodes;
     } catch (e) {
       if (!(e instanceof Unsupported)) throw e;
     }
   }
-  const output = (await serialize(doc)).replace(/\n+$/, '');
+  // toJSON を通して新しいノードにし、原文を使わずに組み立てて比べる
+  const output = (await serialize(schema.nodeFromJSON(doc.toJSON()))).replace(/\n+$/, '');
   if (!keepsAttributes(chunk, output)) return null;
   return (await rendered(chunk)) === (await rendered(output)) ? nodes : null;
 }
 
+/** 読み込んだときの原文。編集していないノードは同じオブジェクトのままなので対応が取れる */
+interface Origin {
+  /** ブロックの前に置かれた、画面に出ない行 */
+  lead: string;
+  text: string;
+  /** このブロックから作られたノード */
+  nodes: PMNode[];
+  previous: Origin | null;
+  gap: string;
+  tail: string;
+  crlf: boolean;
+}
+
+const origins = new WeakMap<PMNode, Origin>();
+
 /** このアプリが自動で付ける属性だけの先頭部分 */
 const isGenerated = (chunk: string) =>
-  chunk === '//-' || chunk.split('\n').every((line) => GENERATED.includes(line));
+  chunk.trimEnd() === '//-' || chunk.split('\n').every((line) => GENERATED.includes(line.trimEnd()));
+
+async function readBlocks(source: string, schema: Schema): Promise<PMNode[]> {
+  const { chunks, tail } = splitSource(source);
+  const crlf = source.includes('\r\n');
+  const nodes: PMNode[] = [];
+  let previous: Origin | null = null;
+  let lead = '';
+  for (const { text, gap } of chunks) {
+    if (isGenerated(text)) {
+      lead += gap + text;
+      continue;
+    }
+    let content: PMNode[] | null = null;
+    const condition = parseConditional(text);
+    if (condition) {
+      // Asciidoctor は条件に合わない中身を捨てるので、中身は別に読む
+      const { inner, ...attrs } = condition;
+      const children = await readBlocks(inner, schema);
+      if (children.length) content = [schema.nodes.conditional.create(attrs, children)];
+    }
+    content ??= await editable(text, schema);
+    // 画面に何も出ないものも、原文として持つ
+    if (!content?.length) content = [schema.nodes.asciidoc.create(null, schema.text(text))];
+    const origin: Origin = {
+      lead: lead ? `${lead}${gap}` : previous ? '' : gap,
+      text,
+      nodes: content,
+      previous,
+      gap,
+      tail: '\n',
+      crlf,
+    };
+    origins.set(content[0], origin);
+    previous = origin;
+    lead = '';
+    nodes.push(...content);
+  }
+  if (previous) previous.tail = tail;
+  return nodes;
+}
 
 export async function asciidocToDoc(source: string, schema: Schema): Promise<PMNode> {
-  const nodes: PMNode[] = [];
-  for (const chunk of splitSource(source)) {
-    if (isGenerated(chunk)) continue;
-    nodes.push(...((await editable(chunk, schema)) ?? [schema.nodes.asciidoc.create(null, schema.text(chunk))]));
-  }
+  const nodes = await readBlocks(source, schema);
   return nodes.length ? schema.topNodeType.create(null, nodes) : schema.topNodeType.createAndFill()!;
 }
 
@@ -221,7 +296,7 @@ interface Context {
   /** 引用や表セルなど、入れ子の中か */
   nested: boolean;
   admonitions: number;
-  lists: { bullet: number; ordered: number };
+  lists: { bullet: number; ordered: number; description: number };
   quotes: number;
 }
 
@@ -229,7 +304,7 @@ const context = (level: Level): Context => ({
   level,
   nested: false,
   admonitions: 0,
-  lists: { bullet: 0, ordered: 0 },
+  lists: { bullet: 0, ordered: 0, description: 0 },
   quotes: 0,
 });
 
@@ -287,11 +362,12 @@ function markSyntax(mark: Mark): [string, string] {
 }
 
 function image(node: PMNode): string {
-  const { src, alt, title, width } = node.attrs;
+  const { src, alt, title, width, height } = node.attrs;
   const quote = (v: string) => (/[,"'=\]]/.test(v) ? `"${v.replace(/"/g, '\\"')}"` : v);
   const attrs = [quote(alt ?? '')];
   if (node.attrs.caption) throw new Unsupported(); // タイトルは画像だけの段落でのみ書ける
   if (width) attrs.push(`width=${width}`);
+  if (height) attrs.push(`height=${height}`);
   if (title) attrs.push(`title="${title.replace(/"/g, '\\"')}"`);
   return `image:${src.replace(/[ [\]]/g, (c: string) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}[${attrs.join(',')}]`;
 }
@@ -346,10 +422,11 @@ function block(node: PMNode, context: Context): string {
   switch (node.type.name) {
     case 'paragraph': {
       const only = node.childCount === 1 ? node.firstChild! : null;
-      if (only?.type.name === 'image' && only.attrs.caption && !only.marks.length) {
-        const caption = escapeText(only.attrs.caption, context.level, true);
+      // 画像だけの段落は、ブロックの画像 (image::) で書く
+      if (only?.type.name === 'image' && !only.marks.length) {
+        const caption = only.attrs.caption ? `.${escapeText(only.attrs.caption, context.level, true)}\n` : '';
         const plain = only.type.create({ ...only.attrs, caption: null });
-        return `.${caption}\n${align ? `[.text-${align}]\n` : ''}${image(plain).replace('image:', 'image::')}`;
+        return `${caption}${align ? `[.text-${align}]\n` : ''}${image(plain).replace('image:', 'image::')}`;
       }
       const text = inline(node, context.level) || '{empty}';
       return align ? `[.text-${align}]\n${text}` : text;
@@ -398,6 +475,8 @@ function block(node: PMNode, context: Context): string {
       return list(node, context);
     case 'table':
       return table(node, context);
+    case 'descriptionList':
+      return descriptionList(node, context);
     default:
       throw new Unsupported();
   }
@@ -422,6 +501,31 @@ function list(node: PMNode, context: Context): string {
   });
   const start = node.attrs.start ?? 1;
   return (start !== 1 ? `[start=${start}]\n` : '') + items.join('\n');
+}
+
+function descriptionList(node: PMNode, context: Context): string {
+  const depth = context.lists.description + 1;
+  const marker = [null, '::', ':::', '::::', ';;'][depth];
+  if (!marker) throw new Unsupported();
+  const inner: Context = { ...context, nested: true, lists: { ...context.lists, description: depth } };
+  const items: string[] = [];
+  node.forEach((item) => {
+    const terms: string[] = [];
+    nodesOf(item).slice(0, -1).forEach((term) => {
+      if (!term.childCount) throw new Unsupported();
+      terms.push(`${inline(term, context.level)}${marker}`);
+    });
+    const details = item.lastChild!;
+    const [first, ...rest] = nodesOf(details);
+    const plain = first.type.name === 'paragraph' && !first.attrs.textAlign;
+    let out = terms.join('\n');
+    out += plain ? ` ${inline(first, context.level) || '{empty}'}` : ' {empty}';
+    for (const child of plain ? rest : [first, ...rest]) {
+      out += isList(child) ? `\n${block(child, inner)}` : `\n+\n${block(child, inner)}`;
+    }
+    items.push(out);
+  });
+  return items.join('\n');
 }
 
 function table(node: PMNode, context: Context): string {
@@ -517,27 +621,31 @@ async function verified(node: PMNode): Promise<string> {
 const TOC_ATTRIBUTES = [':toc: macro', ':toc-title: 目次', `:toclevels: ${TOC_LEVELS}`];
 const GENERATED = [...TOC_ATTRIBUTES, ':table-caption: 表', ':figure-caption: 図'];
 
-/** 目次やタイトルを使う文書では、GitHub などで日本語の見出しになるよう指定を書く */
-function attributeLines(doc: PMNode): string[] {
+/** 目次やタイトルを書き出すときは、GitHub などで日本語の見出しになるよう指定を書く */
+function attributeLines(written: PMNode[]): string[] {
   const used = new Set<string>();
-  doc.descendants((node) => {
+  const visit = (node: PMNode) => {
     if (node.type.name === 'toc') TOC_ATTRIBUTES.forEach((a) => used.add(a));
     if (node.type.name === 'table' && node.attrs.caption) used.add(':table-caption: 表');
     if (node.type.name === 'image' && node.attrs.caption) used.add(':figure-caption: 図');
+  };
+  written.forEach((node) => {
+    visit(node);
+    node.descendants(visit);
   });
   return GENERATED.filter((a) => used.has(a));
 }
 
 /** 指定を付ける。原文の「= 題名」があるときは、その直後に入れる */
-function withAttributes(doc: PMNode, parts: string[]): string {
-  const title = parts[0]?.startsWith('= ') ? parts[0] : null;
-  const defined = new Set(title?.split('\n').map((l) => l.split(' ')[0]));
-  const lines = attributeLines(doc).filter((a) => !defined.has(a.split(' ')[0]));
-  if (lines.length) {
-    if (title) parts[0] = [title, ...lines].join('\n');
-    else parts.unshift(lines.join('\n'));
-  }
-  return `${parts.join('\n\n')}\n`;
+function withAttributes(written: PMNode[], out: string): string {
+  const head = out.replace(/^\n+/, '').split('\n\n')[0].split('\n');
+  const defined = new Set(head.map((l) => l.split(' ')[0]));
+  const lines = attributeLines(written).filter((a) => !defined.has(a.split(' ')[0]));
+  if (!lines.length) return out;
+  // 「= 題名」に続く著者や属性の行の後ろに入れる
+  const title = /^\n*= [\s\S]*?(?=\n\n|$)/.exec(out)?.[0];
+  if (title) return [title, ...lines].join('\n') + out.slice(title.length);
+  return `${lines.join('\n')}\n\n${out}`;
 }
 
 const isRaw = (node: PMNode) => node.type.name === 'asciidoc';
@@ -560,43 +668,88 @@ function withoutTrailingParagraph(doc: PMNode): PMNode {
   return automatic ? doc.copy(doc.content.cut(0, doc.content.size - last.nodeSize)) : doc;
 }
 
-async function serialize(source: PMNode): Promise<string> {
-  const doc = withoutTrailingParagraph(canonicalize(source));
-  const parts: string[] = [];
-  // 原文のブロックを除いた、ひと続きの部分ごとに全体を読み戻して確認する
+interface Written {
+  out: string;
+  /** 原文ではなく、組み立て直したノード */
+  written: PMNode[];
+  tail: string;
+  crlf: boolean;
+}
+
+async function serializeBlocks(source: PMNode, doc: PMNode): Promise<Written> {
+  const parts: { text: string; gap: string }[] = [];
+  const written: PMNode[] = [];
+  let tail = '\n';
+  let crlf = false;
+  const join = (list: typeof parts) => list.map((p, i) => (i ? p.gap : '') + p.text).join('');
+  const push = (text: string, gap = '\n\n') => parts.push({ text, gap });
+  // 組み立て直した、ひと続きの部分ごとに全体を読み戻して確認する
   let run: PMNode[] = [];
   let start = 0;
   const checkRun = async () => {
     if (!run.length) return;
     const part = doc.type.create(null, run);
-    if (!(await matches(parts.slice(start).join('\n\n'), part))) {
-      parts.splice(start, parts.length - start, ...run.map(passthrough));
+    if (!(await matches(join(parts.slice(start)), part))) {
+      parts.splice(start, parts.length - start, ...run.map((n) => ({ text: passthrough(n), gap: '\n\n' })));
     }
     run = [];
   };
   let previous: PMNode | undefined;
+  let lastOrigin: Origin | null = null;
   for (let i = 0; i < doc.childCount; i++) {
     const node = doc.child(i);
-    const separate = previous && isList(node) && listLike(previous);
-    previous = node;
-    if (isRaw(node)) {
+    const original = source.child(i);
+    const origin = origins.get(original);
+    if (origin && origin.nodes.every((n, k) => i + k < doc.childCount && source.child(i + k) === n)) {
       await checkRun();
-      if (node.textContent.trim()) parts.push(node.textContent.replace(/\n+$/, ''));
+      // 元から隣り合っていたブロックの間は、空行の数も原文どおりにする
+      const adjacent = lastOrigin !== null && origin.previous === lastOrigin;
+      const separate = !adjacent && previous && isList(node) && listLike(previous);
+      if (separate) push('//-');
+      push(`${parts.length ? '' : origin.lead.replace(/^\n(?=:|\/\/)/, '')}${origin.text}`, adjacent ? origin.gap : '\n\n');
+      lastOrigin = origin;
+      tail = origin.tail;
+      crlf ||= origin.crlf;
+      i += origin.nodes.length - 1;
+      previous = doc.child(i);
       start = parts.length;
       continue;
     }
-    const original = source.child(i);
+    lastOrigin = null;
+    tail = '\n';
+    const separate = previous && isList(node) && listLike(previous);
+    previous = node;
+    if (isRaw(node) || node.type.name === 'conditional') {
+      await checkRun();
+      if (node.type.name === 'conditional') {
+        const { directive, target, spaced } = node.attrs;
+        const gap = spaced ? '\n\n' : '\n';
+        const inner = await serializeBlocks(original, node);
+        written.push(...inner.written);
+        push(`${directive}::${target}[]${gap}${inner.out}${gap}endif::[]`);
+      } else if (node.textContent.trim()) push(node.textContent.replace(/\n+$/, ''));
+      start = parts.length;
+      continue;
+    }
     let out = cache.get(original);
     if (out === undefined) cache.set(original, (out = await verified(node)));
     if (separate) {
-      parts.push('//-');
+      push('//-');
       if (!run.length) start = parts.length;
     }
+    written.push(node);
     run.push(node);
-    parts.push(out);
+    push(out);
   }
   await checkRun();
-  return withAttributes(doc, parts);
+  return { out: join(parts), written, tail, crlf };
+}
+
+async function serialize(source: PMNode): Promise<string> {
+  const doc = withoutTrailingParagraph(canonicalize(source));
+  const { out, written, tail, crlf } = await serializeBlocks(source, doc);
+  const result = `${withAttributes(written, out)}${tail}`;
+  return crlf ? result.replace(/\r?\n/g, '\r\n') : result;
 }
 
 export const docToAsciidoc = serialize;

@@ -9,6 +9,7 @@ import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { assets } from './assets';
+import { Conditional, DescriptionDetails, DescriptionItem, DescriptionList, DescriptionTerm, Document } from './blocks';
 import { cssValue } from './css';
 import { Admonition, AsciidocBlock, CaptionTable, Footnote, Toc } from './word';
 
@@ -161,7 +162,8 @@ const WdImage = Image.extend({
 
 export function extensions(): Extensions {
   return [
-    StarterKit.configure({ link: { openOnClick: false } }),
+    StarterKit.configure({ link: { openOnClick: false }, document: false }),
+    Document,
     CaptionTable,
     TableRow,
     HeaderCell,
@@ -195,5 +197,10 @@ export function extensions(): Extensions {
     Footnote,
     Toc,
     AsciidocBlock,
+    DescriptionList,
+    DescriptionItem,
+    DescriptionTerm,
+    DescriptionDetails,
+    Conditional,
   ];
 }
