@@ -210,7 +210,7 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
       ),
       group(
         'ファイル単体',
-        button('ファイルを開く', '.adoc / .md ファイルを開く (Ctrl+O)', actions.open),
+        button('ファイルを開く', '.adoc ファイルを開く (Ctrl+O)', actions.open),
         button('.adoc 書き出し', '本文だけを AsciiDoc で書き出す (画像は含みません)', actions.exportFile),
       ),
       group('出力', button('印刷 / PDF', '印刷・PDF として保存', actions.print)),

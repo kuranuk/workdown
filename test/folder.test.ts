@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AssetStore } from '../src/assets';
-import { hasLegacyDocument, overwriteWarning, readFolder, writeFolder } from '../src/folder';
+import { overwriteWarning, readFolder, writeFolder } from '../src/folder';
 
 /** File System Access API の必要な部分だけをメモリ上に作る */
 class Dir {
@@ -58,7 +58,6 @@ describe('フォルダ形式', () => {
     const other = new AssetStore();
     expect(await readFolder(handle(dir), other)).toEqual({
       source: '== 本文\n',
-      format: 'asciidoc',
       settings: { font: 'serif' },
       managed: true,
     });
@@ -89,14 +88,5 @@ describe('フォルダ形式', () => {
     expect(await overwriteWarning(handle(dir))).toBeNull();
     dir.files.set('README.adoc', new TextEncoder().encode('# 手書き'));
     expect(await overwriteWarning(handle(dir))).toContain('Workdown で作られたものではありません');
-  });
-
-  it('Markdown で保存した版 1 のフォルダを読める', async () => {
-    const dir = new Dir('old');
-    const encode = (t: string) => new TextEncoder().encode(t);
-    dir.files.set('README.md', encode('# 旧'));
-    dir.files.set('manifest.json', encode('{"format":"workdown","version":1}'));
-    expect(await readFolder(handle(dir), new AssetStore())).toMatchObject({ source: '# 旧', format: 'markdown' });
-    expect(await hasLegacyDocument(handle(dir))).toBe(true);
   });
 });

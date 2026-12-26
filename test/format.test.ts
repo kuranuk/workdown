@@ -5,7 +5,6 @@ import { asciidocToDoc, docToAsciidoc } from '../src/asciidoc';
 import { AssetStore } from '../src/assets';
 import { cssValue } from '../src/css';
 import { extensions } from '../src/extensions';
-import { markdownToDoc } from '../src/markdown-import';
 
 const schema = getSchema(extensions());
 
@@ -156,14 +155,6 @@ describe('AsciiDoc: 本文', () => {
     const source = '++++\n<script>alert(1)</script><img src="x" onerror="alert(1)">\n++++\n\nlink:javascript:alert(1)[a]\n\ninclude::/etc/passwd[]';
     const json = JSON.stringify((await asciidocToDoc(source, schema)).toJSON());
     expect(json).not.toMatch(/onerror|"href":"javascript|root:/);
-  });
-});
-
-describe('Markdown の読み込み', () => {
-  it('以前の版の表の指定とチェックリストを読める', () => {
-    const doc = markdownToDoc('<!-- table {"widths":[120,null]} -->\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n- [x] 済\n', schema);
-    expect(doc.firstChild!.firstChild!.firstChild!.attrs.colwidth).toEqual([120]);
-    expect(doc.child(1).type.name).toBe('taskList');
   });
 });
 

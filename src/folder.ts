@@ -8,8 +8,6 @@ import type { AssetStore } from './assets';
 export const FORMAT = 'workdown';
 export const VERSION = 2;
 export const DOCUMENT = 'README.adoc';
-/** 版 1 (Markdown で保存していた版) の本文 */
-const LEGACY = 'README.md';
 
 /** 本文以外の文書全体の設定 */
 export interface Settings {
@@ -75,16 +73,13 @@ const imageName = (path: string) => /^images\/([^/\\]+)$/.exec(path)?.[1].replac
 
 export interface FolderContent {
   source: string;
-  format: 'asciidoc' | 'markdown';
   settings: Settings;
   /** このアプリが書き出したフォルダか */
   managed: boolean;
 }
 
 export async function readFolder(dir: Dir, store: AssetStore): Promise<FolderContent> {
-  let data = await read(dir, DOCUMENT);
-  const format = data ? 'asciidoc' : 'markdown';
-  data ??= (await read(dir, LEGACY)) ?? (await read(dir, 'document.md'));
+  const data = await read(dir, DOCUMENT);
   if (!data) throw new Error(`${DOCUMENT} がありません`);
   const manifest = await readManifest(dir);
   if (manifest && manifest.version > VERSION) throw new Error('新しいバージョンで作られた文書です');
@@ -100,18 +95,10 @@ export async function readFolder(dir: Dir, store: AssetStore): Promise<FolderCon
   images.forEach(([path, bytes]) => store.set(path, bytes));
   return {
     source: new TextDecoder().decode(data),
-    format,
     settings: typeof manifest?.font === 'string' ? { font: manifest.font } : {},
     managed: !!manifest,
   };
 }
-
-/** 版 1 が書いた README.md が残っているか。残っていると GitHub では古い方が表示される */
-export async function hasLegacyDocument(dir: Dir): Promise<boolean> {
-  return (await readManifest(dir))?.version === 1 && !!(await read(dir, LEGACY));
-}
-
-export const removeLegacyDocument = (dir: Dir) => dir.removeEntry(LEGACY);
 
 /** 保存先として選ばれたフォルダに、上書きすると失われる文書があるか */
 export async function overwriteWarning(dir: Dir): Promise<string | null> {

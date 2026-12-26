@@ -5,8 +5,8 @@ type PickerWindow = Window & {
 };
 const picker = window as PickerWindow;
 
-const EXTENSIONS = ['.adoc', '.asciidoc', '.md', '.markdown'];
-const DOCUMENT_TYPE = { description: 'AsciiDoc / Markdown', accept: { 'text/plain': EXTENSIONS } };
+const EXTENSIONS = ['.adoc', '.asciidoc'];
+const DOCUMENT_TYPE = { description: 'AsciiDoc', accept: { 'text/plain': EXTENSIONS } };
 
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
 
@@ -21,7 +21,7 @@ export function chooseFile(accept: string): Promise<File | null> {
   });
 }
 
-/** AsciiDoc か Markdown のファイルを選ぶ。キャンセルされたら null */
+/** AsciiDoc ファイルを選ぶ。キャンセルされたら null */
 export async function openDocument(): Promise<File | null> {
   if (picker.showOpenFilePicker) {
     try {

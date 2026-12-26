@@ -3,10 +3,9 @@ import type { Node as PMNode } from '@tiptap/pm/model';
 import { EditorState } from '@tiptap/pm/state';
 import { assets } from './assets';
 import { extensions } from './extensions';
-import { hasLegacyDocument, overwriteWarning, readFolder, removeLegacyDocument, writeFolder } from './folder';
+import { overwriteWarning, readFolder, writeFolder } from './folder';
 import { canUseFolders, chooseDirectory, chooseFile, download, openDocument } from './files';
 import { asciidocToDoc, docToAsciidoc } from './asciidoc';
-import { markdownToDoc } from './markdown-import';
 import { buildRibbon } from './ribbon';
 import './style.css';
 
@@ -97,11 +96,6 @@ function refresh() {
 
 const inSource = () => !source.hidden;
 
-type Format = 'asciidoc' | 'markdown';
-
-const parse = async (text: string, format: Format) =>
-  format === 'markdown' ? markdownToDoc(text, editor.schema) : await asciidocToDoc(text, editor.schema);
-
 function setContent(doc: PMNode) {
   editor.commands.setContent(doc.toJSON(), { emitUpdate: false });
   // 前の文書に「元に戻す」で戻れないよう、履歴を作り直す
@@ -151,7 +145,7 @@ function newDocument() {
 /** ファイル1つを読み込む。保存するときは文書フォルダにする */
 async function load(file: File) {
   try {
-    const doc = await parse(await file.text(), /\.(md|markdown)$/i.test(file.name) ? 'markdown' : 'asciidoc');
+    const doc = await asciidocToDoc(await file.text(), editor.schema);
     assets.clear();
     showSource(false);
     setDocFont('');
@@ -176,15 +170,14 @@ async function openFolder() {
     const dir = await chooseDirectory();
     if (!dir) return;
     const content = await readFolder(dir, assets);
-    const doc = await parse(content.source, content.format);
+    const doc = await asciidocToDoc(content.source, editor.schema);
     showSource(false);
     setDocFont(content.settings.font ?? '');
     setContent(doc);
     // このアプリ以外で作ったフォルダは、保存時に上書きの確認が出るようにする
     folder = content.managed ? dir : undefined;
     docName = dir.name;
-    // Markdown から変換したものは、保存するまで AsciiDoc にならない
-    setDirty(content.format === 'markdown');
+    setDirty(false);
   } catch (e) {
     alert(`開けませんでした: ${(e as Error).message}`);
   }
@@ -195,12 +188,8 @@ async function writeTo(dir: FileSystemDirectoryHandle) {
   await applySource();
   const saved = editor.state.doc;
   const savedFont = docFont;
-  const removeOld =
-    (await hasLegacyDocument(dir)) &&
-    confirm('以前の README.md を削除して README.adoc に置き換えますか？\n残すと GitHub では README.md が表示されます。');
   const text = await docToAsciidoc(saved);
   await writeFolder(dir, text, imagePaths(), assets, savedFont ? { font: savedFont } : {});
-  if (removeOld) await removeLegacyDocument(dir);
   folder = dir;
   docName = dir.name;
   setDirty(editor.state.doc !== saved || docFont !== savedFont);
@@ -298,7 +287,7 @@ window.addEventListener(
   'drop',
   (e) => {
     const file = e.dataTransfer?.files[0];
-    if (!file || !/\.(adoc|asciidoc|md|markdown)$/i.test(file.name)) return;
+    if (!file || !/\.(adoc|asciidoc)$/i.test(file.name)) return;
     e.preventDefault();
     e.stopPropagation();
     if (confirmDiscard()) void load(file);
