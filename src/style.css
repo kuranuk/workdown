@@ -36,7 +36,7 @@ main { flex: 1; display: flex; min-height: 0; }
 #status { display: flex; justify-content: space-between; padding: 3px 12px; background: #2b579a; color: #fff; }
 
 /* A4 の用紙 */
-#page { width: 210mm; min-height: 297mm; margin: 0 auto; background: #fff; box-shadow: 0 1px 6px #0004; display: flex; }
+#page { width: 210mm; min-height: 297mm; margin: 0 auto; background: #fff; box-shadow: 0 1px 6px #0004; display: flex; flex-direction: column; counter-reset: footnote figure table; }
 .tiptap { flex: 1; min-width: 0; padding: 25mm 22mm; outline: none; font-size: 10.5pt; line-height: 1.7; font-family: var(--doc-font, "Yu Gothic", "Hiragino Sans", "Noto Sans JP", "Noto Sans CJK JP", sans-serif); overflow-wrap: anywhere; white-space: pre-wrap; }
 .tiptap > :first-child { margin-top: 0; }
 .tiptap p { margin: 0 0 .5em; min-height: 1.7em; }
@@ -63,7 +63,34 @@ main { flex: 1; display: flex; min-height: 0; }
 .tiptap [data-page-break] { margin: 16px -22mm; border-top: 2px dashed #999; text-align: center; color: #999; font-size: 9pt; }
 .tiptap [data-page-break]::after { content: "改ページ"; }
 .tiptap [data-page-break].ProseMirror-selectednode { border-color: #2b579a; }
-.wd-image { display: inline-block; position: relative; max-width: 100%; }
+.wd-image { display: inline-block; max-width: 100%; }
+.wd-frame { display: inline-block; position: relative; max-width: 100%; }
+.wd-caption, .wd-table-caption { display: block; font-size: 9.5pt; color: #333; }
+.wd-caption:not([hidden]) { counter-increment: figure; }
+.wd-caption::before { content: "図 " counter(figure) ". "; }
+.wd-table-caption:not([hidden]) { counter-increment: table; }
+.wd-table-caption::before { content: "表 " counter(table) ". "; }
+
+.wd-footnote { counter-increment: footnote; cursor: pointer; }
+.wd-footnote::after { content: counter(footnote); vertical-align: super; font-size: .7em; color: #2b579a; }
+.wd-footnotes { margin: auto 22mm 15mm; padding: 6px 0 0 1.5em; border-top: 1px solid #999; font-size: 9pt; cursor: pointer; }
+
+.wd-toc { margin: .5em 0 1em; white-space: normal; }
+.wd-toc-title { font-size: 13pt; font-weight: 600; }
+.wd-toc a { display: block; cursor: pointer; }
+.wd-toc a:hover { color: #2b579a; text-decoration: underline; }
+
+.tiptap [data-admonition] { display: flex; flex-direction: column; margin: .7em 0; padding: 6px 12px; border-left: 4px solid #2b579a; background: #f2f6fc; }
+.tiptap [data-admonition]::before { font-weight: 600; content: "注記"; }
+.tiptap [data-admonition="tip"] { border-color: #2e7d32; background: #f1f8f1; }
+.tiptap [data-admonition="tip"]::before { content: "ヒント"; }
+.tiptap [data-admonition="important"] { border-color: #6a1b9a; background: #f8f1fb; }
+.tiptap [data-admonition="important"]::before { content: "重要"; }
+.tiptap [data-admonition="warning"] { border-color: #ef6c00; background: #fff6ec; }
+.tiptap [data-admonition="warning"]::before { content: "警告"; }
+.tiptap [data-admonition="caution"] { border-color: #c62828; background: #fdf0f0; }
+.tiptap [data-admonition="caution"]::before { content: "注意"; }
+.tiptap [data-admonition] > :last-child { margin-bottom: 0; }
 .wd-resize { display: none; position: absolute; right: -5px; bottom: -5px; width: 10px; height: 10px; background: #fff; border: 2px solid #2b579a; cursor: nwse-resize; }
 .ProseMirror-selectednode.wd-image, .wd-image.ProseMirror-selectednode { outline: 2px solid #2b579a; }
 .ProseMirror-selectednode .wd-resize { display: block; }
@@ -74,6 +101,8 @@ main { flex: 1; display: flex; min-height: 0; }
   #ribbon, #status, #outline { display: none !important; }
   main, #workspace { display: block; overflow: visible; padding: 0; }
   #page { display: block; width: auto; min-height: 0; box-shadow: none; zoom: 1 !important; }
+  .wd-footnotes { margin: 2em 0 0; }
+  .tiptap [data-admonition], .wd-footnotes li { break-inside: avoid; }
   .tiptap { padding: 0; }
   .tiptap, .tiptap * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .tiptap [data-page-break] { break-after: page; border: 0; margin: 0; height: 0; }

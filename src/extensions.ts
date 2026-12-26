@@ -1,6 +1,6 @@
 import { Node, mergeAttributes, type Extensions } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
-import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
+import { TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import Image from '@tiptap/extension-image';
 import TextAlign from '@tiptap/extension-text-align';
 import { Color, FontFamily, FontSize, TextStyle } from '@tiptap/extension-text-style';
@@ -10,6 +10,7 @@ import Superscript from '@tiptap/extension-superscript';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { assets } from './assets';
 import { cssValue } from './css';
+import { Admonition, CaptionTable, Footnote, Toc } from './word';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -85,6 +86,16 @@ const HeaderCell = TableHeader.extend({
 
 /** 相対パスの画像を表示し、右下のハンドルで幅を変えられる画像ノード */
 const WdImage = Image.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      caption: {
+        default: null,
+        parseHTML: (el: HTMLElement) => el.getAttribute('data-caption'),
+        renderHTML: (attrs: Record<string, unknown>) => (attrs.caption ? { 'data-caption': attrs.caption } : {}),
+      },
+    };
+  },
   addNodeView() {
     return ({ node, editor, getPos }) => {
       let current = node;
@@ -93,13 +104,20 @@ const WdImage = Image.extend({
       const img = document.createElement('img');
       const handle = document.createElement('span');
       handle.className = 'wd-resize';
-      dom.append(img, handle);
+      const caption = document.createElement('span');
+      caption.className = 'wd-caption';
+      const frame = document.createElement('span');
+      frame.className = 'wd-frame';
+      frame.append(img, handle);
+      dom.append(frame, caption);
 
       const render = () => {
         img.src = assets.url(current.attrs.src);
         img.alt = current.attrs.alt ?? '';
         img.title = current.attrs.title ?? '';
         img.style.width = current.attrs.width ? `${current.attrs.width}px` : '';
+        caption.textContent = current.attrs.caption ?? '';
+        caption.hidden = !current.attrs.caption;
       };
       render();
 
@@ -144,7 +162,7 @@ const WdImage = Image.extend({
 export function extensions(): Extensions {
   return [
     StarterKit.configure({ link: { openOnClick: false } }),
-    Table.configure({ resizable: true }),
+    CaptionTable,
     TableRow,
     HeaderCell,
     Cell,
@@ -173,5 +191,8 @@ export function extensions(): Extensions {
     TaskList,
     TaskItem.configure({ nested: true }),
     PageBreak,
+    Admonition,
+    Footnote,
+    Toc,
   ];
 }

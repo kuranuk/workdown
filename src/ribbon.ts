@@ -1,7 +1,9 @@
 /** Word 風のリボン (タブ + ボタン)。表の中にカーソルがあると「表」タブが現れる */
 import type { ChainedCommands, Editor } from '@tiptap/core';
+import { NodeSelection, Selection } from '@tiptap/pm/state';
 import { cssValue } from './css';
 import { canUseFolders } from './files';
+import { ADMONITIONS, type AdmonitionKind } from './word';
 import { availableFonts, canListLocalFonts, fontLabel, fontValue, localFonts, type Font } from './fonts';
 
 export interface Actions {
@@ -32,6 +34,16 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
     node.textContent = text;
     return node;
   };
+
+  /** 目次などを挿入すると選択されたままになり、次の入力で消えてしまうので、後ろへ移る */
+  const moveAfter = (c: ChainedCommands) =>
+    c.command(({ tr, state }) => {
+      if (!(tr.selection instanceof NodeSelection)) return true;
+      const end = tr.selection.to;
+      if (end === tr.doc.content.size) tr.insert(end, state.schema.nodes.paragraph.create());
+      tr.setSelection(Selection.near(tr.doc.resolve(end), 1));
+      return true;
+    });
 
   function button(label: string, title: string, onClick: () => void, active?: () => boolean, enabled?: () => boolean) {
     const b = el('button', '', label);
@@ -196,6 +208,18 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
     else chain().extendMarkRange('link').setLink({ href }).run();
   }
 
+  function insertFootnote() {
+    const text = prompt('脚注の内容')?.trim();
+    if (!text) return;
+    const { to } = editor.state.selection; // 選択した語の直後に番号を付ける
+    chain().insertContentAt(to, { type: 'footnote', attrs: { text } }).run();
+  }
+
+  function editCaption(type: 'table' | 'image', label: string) {
+    const text = prompt(`${label} (空欄で削除)`, editor.getAttributes(type).caption ?? '');
+    if (text !== null) chain().updateAttributes(type, { caption: text.trim() || null }).run();
+  }
+
   const align = (value: 'left' | 'center' | 'right' | 'justify', label: string, title: string) =>
     command(label, title, (c) => c.setTextAlign(value), () => editor.isActive({ textAlign: value }));
 
@@ -299,13 +323,31 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
         '図・リンク',
         button('画像', '画像を挿入 (貼り付けやドラッグでも可)', actions.insertImage),
         button('リンク', 'リンクを設定', editLink, () => editor.isActive('link')),
+        button(
+          '図のタイトル',
+          '選んだ画像にタイトルを付ける (画像だけの段落で使います)',
+          () => editCaption('image', '図のタイトル'),
+          undefined,
+          () => editor.isActive('image'),
+        ),
+      ),
+      group(
+        '参考',
+        command('目次', '見出しから目次を作る', (c) => moveAfter(c.insertContent({ type: 'toc' }))),
+        button('脚注', '脚注を挿入', insertFootnote),
+        select(
+          '注記',
+          [['', '注記…'], ...Object.entries(ADMONITIONS)],
+          (v) => v && chain().toggleAdmonition(v as AdmonitionKind).run(),
+          () => '',
+        ),
       ),
       group(
         'その他',
         command('コード', 'コードブロック', (c) => c.toggleCodeBlock(), () => editor.isActive('codeBlock')),
         command('`x`', '文中のコード', (c) => c.toggleCode(), () => editor.isActive('code')),
         command('区切り線', '水平線', (c) => c.setHorizontalRule()),
-        command('改ページ', '印刷時にここで改ページ', (c) => c.insertPageBreak()),
+        command('改ページ', '印刷時にここで改ページ', (c) => moveAfter(c.insertPageBreak())),
       ),
     ],
     表示: [
@@ -325,6 +367,7 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
       ),
     ],
     表: [
+      group('タイトル', button('表のタイトル', '表にタイトルを付ける', () => editCaption('table', '表のタイトル'))),
       group(
         '行と列',
         command('上に行', '上に行を挿入', (c) => c.addRowBefore()),

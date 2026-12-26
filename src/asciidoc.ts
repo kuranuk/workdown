@@ -2,19 +2,28 @@
  * 文書 <-> AsciiDoc の変換。
  * 書き出した結果は読み戻して照合し、記法で正しく表せないブロックだけを HTML の埋め込みにする。
  */
-import { load, LoggerManager, NullLogger, type AbstractBlock } from '@asciidoctor/core';
+import { Html5Converter, load, LoggerManager, NullLogger, type AbstractBlock } from '@asciidoctor/core';
 import { DOMSerializer, Fragment, type Mark, type Node as PMNode, type Schema } from '@tiptap/pm/model';
 import { parseBody, toDoc, toTaskList } from './html';
 import { canonicalize, columnWidths } from './tables';
+import { TOC_LEVELS } from './word';
 
 // 書き方を試して照合するため、途中の警告は出さない
 LoggerManager.setLogger(new NullLogger());
+
+// 目次は中身を作らず、置かれた位置だけを受け取る
+(Html5Converter.prototype as unknown as { convert_toc: () => Promise<string> }).convert_toc = async () =>
+  '<div data-toc></div>';
 
 // ---- 読み込み ----
 
 export async function asciidocToDoc(source: string, schema: Schema): Promise<PMNode> {
   // secure: include:: などで外部のファイルを読ませない
-  const document = await load(source, { safe: 'secure', attributes: { showtitle: '', 'sectids!': '' } });
+  const document = await load(source, {
+    safe: 'secure',
+    // 番号が見出しやタイトルの文字として取り込まれないようにする
+    attributes: { showtitle: '', 'sectids!': '', 'sectnums!': '', 'table-caption!': '', 'figure-caption!': '' },
+  });
 
   // 列幅と塗りは表の独自属性にあるので、HTML の表と対応がつくように目印をつける
   const tables = document.findBy({ context: 'table', traverseDocuments: true }) as AbstractBlock[];
@@ -25,6 +34,13 @@ export async function asciidocToDoc(source: string, schema: Schema): Promise<PMN
 
   const body = parseBody(await document.convert());
   normalize(body);
+  // :toc: (位置指定なし) の目次は先頭に置く
+  const placement = document.getAttribute('toc-placement');
+  if (document.hasAttribute('toc') && placement !== 'macro' && placement !== 'preamble') {
+    body.querySelector('#toc')?.remove();
+    body.prepend(body.ownerDocument.createElement('div'));
+    body.firstElementChild!.setAttribute('data-toc', '');
+  }
   formats.forEach(({ widths, fills }, i) => {
     const table = body.querySelector<HTMLTableElement>(`table.wd-table-${i}`);
     if (table) applyFormat(table, String(widths ?? ''), String(fills ?? ''));
@@ -68,6 +84,44 @@ function normalize(body: HTMLElement) {
     return next;
   };
 
+  all('div.admonitionblock').forEach((block) => {
+    const content = block.querySelector('td.content')!;
+    const box = doc.createElement('div');
+    box.setAttribute('data-admonition', block.classList[1]);
+    if (content.querySelector(':scope > div')) box.append(...Array.from(content.childNodes));
+    else {
+      const p = doc.createElement('p');
+      p.append(...Array.from(content.childNodes));
+      p.innerHTML = p.innerHTML.trim();
+      box.append(p);
+    }
+    block.replaceWith(box);
+  });
+  all('sup.footnote, sup.footnoteref').forEach((sup) => {
+    const id = sup.querySelector('a.footnote')?.getAttribute('href')?.slice(1);
+    const definition = id ? body.querySelector(`[id="${id}"]`)?.cloneNode(true) as Element | undefined : undefined;
+    if (!definition) return;
+    definition.querySelector('a')?.remove();
+    const note = doc.createElement('span');
+    note.setAttribute('data-footnote', definition.textContent!.replace(/^\s*\.\s*/, '').trim());
+    sup.replaceWith(note);
+  });
+  all('#footnotes').forEach((el) => el.remove());
+  all('table.tableblock > caption.title').forEach((caption) => {
+    caption.parentElement!.setAttribute('data-caption', caption.textContent!.trim());
+    caption.remove();
+  });
+  all('div.imageblock').forEach((block) => {
+    const img = block.querySelector('img');
+    if (!img) return;
+    const title = block.querySelector(':scope > div.title')?.textContent!.trim();
+    if (title) img.setAttribute('data-caption', title);
+    const align = ALIGNS.find((a) => block.classList.contains(`text-${a}`));
+    const p = doc.createElement('p');
+    if (align) p.style.textAlign = align;
+    p.append(img);
+    block.replaceWith(p);
+  });
   all('div.paragraph').forEach((div) => {
     const align = ALIGNS.find((a) => div.classList.contains(`text-${a}`));
     const p = div.querySelector('p');
@@ -106,6 +160,7 @@ interface Context {
   level: Level;
   /** 引用や表セルなど、入れ子の中か */
   nested: boolean;
+  admonitions: number;
   lists: { bullet: number; ordered: number };
   quotes: number;
 }
@@ -167,6 +222,7 @@ function image(node: PMNode): string {
   const { src, alt, title, width } = node.attrs;
   const quote = (v: string) => (/[,"'=\]]/.test(v) ? `"${v.replace(/"/g, '\\"')}"` : v);
   const attrs = [quote(alt ?? '')];
+  if (node.attrs.caption) throw new Unsupported(); // タイトルは画像だけの段落でのみ書ける
   if (width) attrs.push(`width=${width}`);
   if (title) attrs.push(`title="${title.replace(/"/g, '\\"')}"`);
   return `image:${src.replace(/[ [\]]/g, (c: string) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}[${attrs.join(',')}]`;
@@ -190,6 +246,10 @@ function inline(node: PMNode, level: Level): string {
     }
     if (child.type.name === 'hardBreak') out += out ? ' +\n' : '{empty} +\n';
     else if (child.type.name === 'image') out += image(child);
+    else if (child.type.name === 'footnote') {
+      const text = escapeText(child.attrs.text.replace(/\s*\n\s*/g, ' '), level, false);
+      out += `footnote:[${text.replace(/\]/g, '&#93;')}]`;
+    }
     else if (child.marks.some((m) => m.type.name === 'code')) {
       if (child.text!.includes('++')) throw new Unsupported();
       out += child.text!;
@@ -217,6 +277,12 @@ function block(node: PMNode, context: Context): string {
   const align = node.attrs.textAlign;
   switch (node.type.name) {
     case 'paragraph': {
+      const only = node.childCount === 1 ? node.firstChild! : null;
+      if (only?.type.name === 'image' && only.attrs.caption && !only.marks.length) {
+        const caption = escapeText(only.attrs.caption, context.level, true);
+        const plain = only.type.create({ ...only.attrs, caption: null });
+        return `.${caption}\n${align ? `[.text-${align}]\n` : ''}${image(plain).replace('image:', 'image::')}`;
+      }
       const text = inline(node, context.level) || '{empty}';
       return align ? `[.text-${align}]\n${text}` : text;
     }
@@ -240,6 +306,18 @@ function block(node: PMNode, context: Context): string {
       if (lang && /[,\]\s]/.test(lang)) throw new Unsupported();
       return `${lang ? `[source,${lang}]\n` : ''}${fence}\n${text}\n${fence}`;
     }
+    case 'admonition': {
+      const label = node.attrs.kind.toUpperCase();
+      const first = node.firstChild!;
+      if (node.childCount === 1 && first.type.name === 'paragraph' && first.childCount && !first.attrs.textAlign) {
+        return `${label}: ${inline(first, context.level)}`;
+      }
+      const fence = '='.repeat(4 + context.admonitions);
+      const inner = blocks(node, { ...context, nested: true, admonitions: context.admonitions + 1 });
+      return `[${label}]\n${fence}\n${inner}\n${fence}`;
+    }
+    case 'toc':
+      return 'toc::[]';
     case 'horizontalRule':
       return "'''";
     case 'pageBreak':
@@ -330,7 +408,8 @@ function table(node: PMNode, context: Context): string {
   if (headerRow) attrs.unshift('%header');
   if (widths.some(Boolean)) attrs.push(`widths="${widths.map((w) => w || '').join(',')}"`);
   if (fills.length) attrs.push(`fills="${fills.join(';')}"`);
-  return `[${attrs.join(',')}]\n|===\n${rows.join('\n\n')}\n|===`;
+  const caption = node.attrs.caption ? `.${escapeText(node.attrs.caption, context.level, true)}\n` : '';
+  return `${caption}[${attrs.join(',')}]\n|===\n${rows.join('\n\n')}\n|===`;
 }
 
 /** 記法で表せないブロックは HTML のまま埋め込む */
@@ -355,7 +434,7 @@ async function verified(node: PMNode): Promise<string> {
   const single = node.type.schema.topNodeType.create(null, Fragment.from(node));
   for (const level of [0, 1, 2] as const) {
     try {
-      const out = block(node, { level, nested: false, lists: { bullet: 0, ordered: 0 }, quotes: 0 });
+      const out = block(node, { level, nested: false, admonitions: 0, lists: { bullet: 0, ordered: 0 }, quotes: 0 });
       if (await matches(out, single)) return out;
     } catch (e) {
       if (!(e instanceof Unsupported)) throw e;
@@ -363,6 +442,17 @@ async function verified(node: PMNode): Promise<string> {
     }
   }
   return passthrough(node);
+}
+
+/** 目次やタイトルを使う文書では、GitHub などで日本語の見出しになるよう先頭に指定を書く */
+function header(doc: PMNode): string {
+  const used = new Set<string>();
+  doc.descendants((node) => {
+    if (node.type.name === 'toc') used.add(`:toc: macro\n:toc-title: 目次\n:toclevels: ${TOC_LEVELS}`);
+    if (node.type.name === 'table' && node.attrs.caption) used.add(':table-caption: 表');
+    if (node.type.name === 'image' && node.attrs.caption) used.add(':figure-caption: 図');
+  });
+  return used.size ? `${[...used].sort().join('\n')}\n\n` : '';
 }
 
 /** 変更のないブロックは照合し直さない (ノードは不変なので結果も変わらない) */
@@ -393,9 +483,9 @@ export async function docToAsciidoc(source: PMNode): Promise<string> {
     parts.push(out);
     previous = node;
   }
-  const result = `${parts.join('\n\n')}\n`;
+  const result = `${header(doc)}${parts.join('\n\n')}\n`;
   if (await matches(result, doc)) return result;
   const raw: string[] = [];
   doc.forEach((node) => raw.push(passthrough(node)));
-  return `${raw.join('\n\n')}\n`;
+  return `${header(doc)}${raw.join('\n\n')}\n`;
 }

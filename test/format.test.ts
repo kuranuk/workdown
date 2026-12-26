@@ -158,6 +158,55 @@ describe('AsciiDoc: 本文', () => {
   });
 });
 
+const note = (kind: string, ...content: object[]) => ({ type: 'admonition', attrs: { kind }, content });
+const footnote = (t: string) => ({ type: 'footnote', attrs: { text: t } });
+
+describe('AsciiDoc: 注記・脚注・目次・タイトル', () => {
+  it('注記', async () => {
+    const out = await native(
+      note('note', p(text('一行'))),
+      note('warning', p(text('段落1')), bullets(item('項目')), note('tip', p(text('入れ子')), p(text('二')))),
+      p(text('末尾')),
+    );
+    expect(out).toContain('NOTE: 一行');
+    expect(out).toContain('[WARNING]\n====\n段落1');
+  });
+
+  it('脚注', async () => {
+    const out = await native(p(text('本文'), footnote('説明 [1] *記号* https://example.com'), text('続き'), footnote('二つ目')));
+    expect(out).toContain('続きfootnote:[二つ目]');
+  });
+
+  it('表のタイトル', async () => {
+    const out = await native({ type: 'table', attrs: { caption: '売上一覧' }, content: [row(th('a')), row(td('1'))] });
+    expect(out).toBe(':table-caption: 表\n\n.売上一覧\n[%header,cols="1*"]\n|===\n|a\n\n|1\n|===\n');
+  });
+
+  it('図のタイトル', async () => {
+    const figure = { type: 'image', attrs: { src: 'images/a.png', alt: '図', caption: '構成図', width: 200 } };
+    const out = await native(p(figure), { type: 'paragraph', attrs: { textAlign: 'center' }, content: [figure] });
+    expect(out).toContain('.構成図\nimage::images/a.png[図,width=200]');
+    expect(out).toContain('.構成図\n[.text-center]\nimage::');
+  });
+
+  it('本文の中にある、タイトル付きの画像は HTML で保持する', async () => {
+    const out = await roundTrip(p(text('前'), { type: 'image', attrs: { src: 'images/a.png', alt: '図', caption: 't' } }));
+    expect(out).toContain('data-caption="t"');
+  });
+
+  it('目次', async () => {
+    const out = await native(heading(1, '一'), { type: 'toc' }, heading(2, '二'), p(text('x')));
+    expect(out).toContain(':toc: macro\n:toc-title: 目次\n:toclevels: 3\n\n== 一\n\ntoc::[]');
+    await native({ type: 'toc' }, p(text('見出しのない文書')));
+  });
+
+  it('手書きの :toc: と :sectnums: は番号を本文に取り込まない', async () => {
+    const doc = await asciidocToDoc('= T\n:toc:\n:sectnums:\n\n== A\n\nx', schema);
+    expect(doc.firstChild!.type.name).toBe('toc');
+    expect(doc.textContent).toBe('TAx');
+  });
+});
+
 describe('画像の管理', () => {
   it('同名の別画像は連番、同じ画像は使い回す', () => {
     const store = new AssetStore();

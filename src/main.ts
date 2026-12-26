@@ -7,12 +7,15 @@ import { overwriteWarning, readFolder, writeFolder } from './folder';
 import { canUseFolders, chooseDirectory, chooseFile, download, openDocument } from './files';
 import { asciidocToDoc, docToAsciidoc } from './asciidoc';
 import { buildRibbon } from './ribbon';
+import { footnotes } from './word';
 import './style.css';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const page = $('page');
 const source = $<HTMLTextAreaElement>('source');
 const outline = $('outline');
+const noteList = document.createElement('ol');
+noteList.className = 'wd-footnotes';
 
 /** 拡張子なしの文書名 */
 let docName = '無題';
@@ -49,6 +52,36 @@ const editor = new Editor({
   },
 });
 
+page.append(noteList);
+
+/** ページ末尾の脚注一覧。クリックすると編集できる */
+function renderFootnotes() {
+  const items = footnotes(editor.state.doc).map(({ text, pos }) => {
+    const item = document.createElement('li');
+    item.textContent = text;
+    item.title = 'クリックして編集 (空欄で削除)';
+    item.onclick = () => editFootnote(pos);
+    return item;
+  });
+  noteList.replaceChildren(...items);
+  noteList.hidden = !items.length;
+}
+
+function editFootnote(pos: number) {
+  const node = editor.state.doc.nodeAt(pos);
+  if (node?.type.name !== 'footnote') return;
+  const text = prompt('脚注の内容 (空欄で削除)', node.attrs.text);
+  if (text === null) return;
+  const { tr } = editor.state;
+  if (text.trim()) tr.setNodeMarkup(pos, undefined, { text: text.trim() });
+  else tr.delete(pos, pos + node.nodeSize);
+  editor.view.dispatch(tr);
+}
+page.addEventListener('dblclick', (e) => {
+  const note = (e.target as HTMLElement).closest('.wd-footnote');
+  if (note) editFootnote(editor.view.posAtDOM(note, 0));
+});
+
 /** 画像ファイルがあれば取り込んで挿入する。テキストを含む貼り付けは通常処理に任せる */
 function insertImageFiles(list: FileList | undefined | null, at?: number): boolean {
   const images = Array.from(list ?? []).filter((f) => f.type.startsWith('image/'));
@@ -75,6 +108,7 @@ let refreshTimer = 0;
 function refresh() {
   clearTimeout(refreshTimer);
   refreshTimer = window.setTimeout(() => {
+    renderFootnotes();
     const text = editor.state.doc.textBetween(0, editor.state.doc.content.size, '\n');
     $('count').textContent = `${[...text.replace(/\s/g, '')].length} 文字`;
     if (outline.hidden) return;
