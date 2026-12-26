@@ -8,7 +8,6 @@ export interface Actions {
   newDocument(): void;
   open(): void;
   save(): void;
-  saveAs(): void;
   openFolder(): void;
   saveToFolder(): void;
   exportMarkdown(): void;
@@ -50,7 +49,7 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
     const b = button(label, title, onClick);
     if (!canUseFolders()) {
       b.disabled = true;
-      b.title = 'フォルダ形式は Chrome / Edge で使えます';
+      b.title = 'フォルダの読み書きは Chrome / Edge で使えます';
     }
     return b;
   }
@@ -205,20 +204,16 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
       group(
         'ファイル',
         button('新規', '新しい文書', actions.newDocument),
-        button('開く', '開く (Ctrl+O)', actions.open),
+        folderButton('フォルダを開く', 'README.md と images/ のある文書フォルダを開く', actions.openFolder),
         button('保存', '保存 (Ctrl+S)', actions.save),
-        button('別名で保存', '.wd ファイルに名前を付けて保存 (Ctrl+Shift+S)', actions.saveAs),
+        folderButton('別のフォルダに保存', '選んだフォルダに保存する (Ctrl+Shift+S)', actions.saveToFolder),
       ),
       group(
-        'フォルダ (Git 管理向け)',
-        folderButton('フォルダを開く', 'README.md と images/ のあるフォルダを開く', actions.openFolder),
-        folderButton('フォルダに保存', '選んだフォルダに README.md と images/ を書き出す', actions.saveToFolder),
-      ),
-      group(
-        '出力',
+        'Markdown',
+        button('.md を開く', 'Markdown ファイルを開く (Ctrl+O)', actions.open),
         button('.md 書き出し', '本文だけを Markdown で書き出す (画像は含みません)', actions.exportMarkdown),
-        button('印刷 / PDF', '印刷・PDF として保存', actions.print),
       ),
+      group('出力', button('印刷 / PDF', '印刷・PDF として保存', actions.print)),
     ],
     ホーム: [
       group(

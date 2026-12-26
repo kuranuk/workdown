@@ -3,10 +3,9 @@ import { EditorState } from '@tiptap/pm/state';
 import { assets } from './assets';
 import { extensions } from './extensions';
 import { overwriteWarning, readFolder, writeFolder } from './folder';
-import { chooseDirectory, chooseFile, openDocument, saveFile, type OpenedFile } from './files';
+import { canUseFolders, chooseDirectory, chooseFile, download, openDocument } from './files';
 import { docToMarkdown, markdownToDoc } from './markdown';
 import { buildRibbon } from './ribbon';
-import { packWd, unpackWd } from './wdfile';
 import './style.css';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -14,9 +13,9 @@ const page = $('page');
 const source = $<HTMLTextAreaElement>('source');
 const outline = $('outline');
 
-let fileName = '無題.wd';
-let handle: FileSystemFileHandle | undefined;
-/** フォルダ形式で編集中の保存先 */
+/** 拡張子なしの文書名 */
+let docName = '無題';
+/** 編集中の文書フォルダ */
 let folder: FileSystemDirectoryHandle | undefined;
 let dirty = false;
 let docFont = '';
@@ -67,8 +66,8 @@ function insertImageFiles(list: FileList | undefined | null, at?: number): boole
 
 function setDirty(value: boolean) {
   dirty = value;
-  $('filename').textContent = (dirty ? '● ' : '') + (folder ? `${folder.name}/` : fileName);
-  document.title = `${(folder?.name ?? fileName).replace(/\.(wd|md|markdown)$/i, '')} - Workdown`;
+  $('filename').textContent = (dirty ? '● ' : '') + (folder ? `${folder.name}/` : docName);
+  document.title = `${folder?.name ?? docName} - Workdown`;
 }
 
 let refreshTimer = 0;
@@ -134,31 +133,20 @@ function newDocument() {
   assets.clear();
   loadMarkdown('');
   setDocFont('');
-  fileName = '無題.wd';
-  handle = undefined;
+  docName = '無題';
   folder = undefined;
   setDirty(false);
 }
 
-async function load({ file, handle: fileHandle }: OpenedFile) {
+/** .md を読み込む。保存するときは文書フォルダにする */
+async function load(file: File) {
   try {
-    const isWd = /\.(wd|zip)$/i.test(file.name);
-    let markdown: string;
-    let font = '';
-    if (isWd) {
-      const content = unpackWd(new Uint8Array(await file.arrayBuffer()), assets);
-      markdown = content.markdown;
-      font = content.settings.font ?? '';
-    } else {
-      markdown = await file.text();
-      assets.clear();
-    }
+    const markdown = await file.text();
+    assets.clear();
     if (inSource()) toggleSource();
-    setDocFont(font);
+    setDocFont('');
     loadMarkdown(markdown);
-    // .md を開いた場合は、上書きせず .wd として保存する
-    fileName = isWd ? file.name : file.name.replace(/\.[^.]*$/, '') + '.wd';
-    handle = isWd ? fileHandle : undefined;
+    docName = file.name.replace(/\.[^.]*$/, '');
     folder = undefined;
     setDirty(false);
   } catch (e) {
@@ -168,8 +156,8 @@ async function load({ file, handle: fileHandle }: OpenedFile) {
 
 async function open() {
   if (!confirmDiscard()) return;
-  const opened = await openDocument();
-  if (opened) await load(opened);
+  const file = await openDocument();
+  if (file) await load(file);
 }
 
 async function openFolder() {
@@ -182,8 +170,7 @@ async function openFolder() {
     setDocFont(settings.font ?? '');
     loadMarkdown(markdown);
     folder = dir;
-    fileName = `${dir.name}.wd`;
-    handle = undefined;
+    docName = dir.name;
     setDirty(false);
   } catch (e) {
     alert(`開けませんでした: ${(e as Error).message}`);
@@ -197,8 +184,7 @@ async function writeTo(dir: FileSystemDirectoryHandle) {
   const savedFont = docFont;
   await writeFolder(dir, docToMarkdown(saved), imagePaths(), assets, savedFont ? { font: savedFont } : {});
   folder = dir;
-  fileName = `${dir.name}.wd`;
-  handle = undefined;
+  docName = dir.name;
   setDirty(editor.state.doc !== saved || docFont !== savedFont);
 }
 
@@ -222,27 +208,24 @@ function imagePaths() {
   return paths;
 }
 
-async function save(as = false) {
+async function save() {
+  if (!canUseFolders()) return exportMarkdown();
+  if (!folder) return saveToFolder();
   try {
-    if (folder && !as) return await writeTo(folder);
-    applySource();
-    const saved = editor.state.doc;
-    const savedFont = docFont;
-    const data = packWd(docToMarkdown(saved), imagePaths(), assets, docFont ? { font: docFont } : {});
-    const result = await saveFile(data, fileName, as ? undefined : handle);
-    if (!result) return;
-    fileName = result.name;
-    handle = result.handle;
-    folder = undefined;
-    setDirty(editor.state.doc !== saved || docFont !== savedFont);
+    await writeTo(folder);
   } catch (e) {
     alert(`保存できませんでした: ${(e as Error).message}`);
   }
 }
 
-async function exportMarkdown() {
+function exportMarkdown() {
   applySource();
-  await saveFile(docToMarkdown(editor.state.doc), fileName.replace(/\.wd$/i, '') + '.md');
+  download(docToMarkdown(editor.state.doc), `${docName}.md`);
+  // フォルダに保存できないブラウザでは、これが唯一の保存手段
+  if (canUseFolders()) return;
+  if (imagePaths().size > 0 || docFont) {
+    alert('このブラウザでは画像と基本フォントを保存できません。Chrome か Edge でフォルダに保存してください。');
+  } else setDirty(false);
 }
 
 function print() {
@@ -261,8 +244,7 @@ async function insertImage() {
 buildRibbon(editor, $('tabs'), $('tools'), {
   newDocument,
   open,
-  save: () => save(),
-  saveAs: () => save(true),
+  save,
   openFolder,
   saveToFolder,
   exportMarkdown,
@@ -286,7 +268,7 @@ buildRibbon(editor, $('tabs'), $('tools'), {
 window.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey)) return;
   const key = e.key.toLowerCase();
-  if (key === 's') void save(e.shiftKey);
+  if (key === 's') void (e.shiftKey && canUseFolders() ? saveToFolder() : save());
   else if (key === 'o') void open();
   else return;
   e.preventDefault();
@@ -297,10 +279,10 @@ window.addEventListener(
   'drop',
   (e) => {
     const file = e.dataTransfer?.files[0];
-    if (!file || !/\.(wd|md|markdown)$/i.test(file.name)) return;
+    if (!file || !/\.(md|markdown)$/i.test(file.name)) return;
     e.preventDefault();
     e.stopPropagation();
-    if (confirmDiscard()) void load({ file });
+    if (confirmDiscard()) void load(file);
   },
   true,
 );

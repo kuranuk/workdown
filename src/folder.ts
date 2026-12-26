@@ -1,13 +1,19 @@
 /**
- * フォルダ形式の読み書き (Git で管理する場合向け)
+ * 文書フォルダの読み書き
  *   README.md      本文 (GitHub でフォルダを開くと表示される)
  *   images/        画像
  *   manifest.json  形式、バージョン、書き出した画像の一覧
  */
 import type { AssetStore } from './assets';
-import { FORMAT, VERSION, type Settings } from './wdfile';
-
+export const FORMAT = 'workdown';
+export const VERSION = 1;
 export const DOCUMENT = 'README.md';
+
+/** 本文以外の文書全体の設定 */
+export interface Settings {
+  /** 本文の既定フォント (CSS の font-family) */
+  font?: string;
+}
 
 interface Manifest {
   format: string;

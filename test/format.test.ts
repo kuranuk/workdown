@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 import { getSchema } from '@tiptap/core';
-import { unzipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { AssetStore } from '../src/assets';
 import { cssValue } from '../src/css';
 import { extensions } from '../src/extensions';
 import { docToMarkdown, markdownToDoc } from '../src/markdown';
-import { packWd, unpackWd } from '../src/wdfile';
 
 const schema = getSchema(extensions());
 
@@ -131,25 +129,7 @@ describe('Markdown 変換', () => {
   });
 });
 
-describe('.wd ファイル', () => {
-  it('本文と参照中の画像だけを zip に入れ、読み戻せる', () => {
-    const store = new AssetStore();
-    const used = store.add('写真 1.png', 'image/png', new Uint8Array([1, 2, 3]));
-    store.add('unused.png', 'image/png', new Uint8Array([4]));
-    const bytes = packWd('# 本文\n', [used, 'https://example.com/x.png'], store);
-    expect(Object.keys(unzipSync(bytes)).sort()).toEqual([used, 'document.md', 'manifest.json'].sort());
-
-    const other = new AssetStore();
-    expect(unpackWd(bytes, other)).toEqual({ markdown: '# 本文\n', settings: {} });
-    expect(other.get(used)).toEqual(new Uint8Array([1, 2, 3]));
-  });
-
-  it('本文の既定フォントを保存する', () => {
-    const store = new AssetStore();
-    const bytes = packWd('a\n', [], store, { font: '"Yu Mincho", serif' });
-    expect(unpackWd(bytes, store).settings.font).toBe('"Yu Mincho", serif');
-  });
-
+describe('画像の管理', () => {
   it('同名の別画像は連番、同じ画像は使い回す', () => {
     const store = new AssetStore();
     const a = store.add('a.png', 'image/png', new Uint8Array([1]));

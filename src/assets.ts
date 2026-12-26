@@ -1,4 +1,4 @@
-/** 文書に埋め込む画像。キーは .wd 内の相対パス (images/xxx.png) */
+/** 文書に埋め込む画像。キーは文書フォルダ内の相対パス (images/xxx.png) */
 const MIME: Record<string, string> = {
   png: 'image/png',
   jpg: 'image/jpeg',
