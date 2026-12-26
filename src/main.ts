@@ -1,10 +1,12 @@
 import { Editor } from '@tiptap/core';
+import type { Node as PMNode } from '@tiptap/pm/model';
 import { EditorState } from '@tiptap/pm/state';
 import { assets } from './assets';
 import { extensions } from './extensions';
-import { overwriteWarning, readFolder, writeFolder } from './folder';
+import { hasLegacyDocument, overwriteWarning, readFolder, removeLegacyDocument, writeFolder } from './folder';
 import { canUseFolders, chooseDirectory, chooseFile, download, openDocument } from './files';
-import { docToMarkdown, markdownToDoc } from './markdown';
+import { asciidocToDoc, docToAsciidoc } from './asciidoc';
+import { markdownToDoc } from './markdown-import';
 import { buildRibbon } from './ribbon';
 import './style.css';
 
@@ -95,32 +97,40 @@ function refresh() {
 
 const inSource = () => !source.hidden;
 
-function loadMarkdown(markdown: string) {
-  const doc = markdownToDoc(markdown, editor.schema);
+type Format = 'asciidoc' | 'markdown';
+
+const parse = async (text: string, format: Format) =>
+  format === 'markdown' ? markdownToDoc(text, editor.schema) : await asciidocToDoc(text, editor.schema);
+
+function setContent(doc: PMNode) {
   editor.commands.setContent(doc.toJSON(), { emitUpdate: false });
   // 前の文書に「元に戻す」で戻れないよう、履歴を作り直す
   editor.view.updateState(EditorState.create({ doc: editor.state.doc, plugins: editor.state.plugins }));
   editor.view.dispatch(editor.state.tr); // リボンの表示を更新する
-  source.value = markdown;
   refresh();
 }
 
 /** ソース表示中の編集を本文に反映する */
-function applySource() {
+async function applySource() {
   if (!inSource() || source.value === source.defaultValue) return;
-  source.defaultValue = source.value;
-  editor.commands.setContent(markdownToDoc(source.value, editor.schema).toJSON());
+  const text = source.value;
+  const doc = await asciidocToDoc(text, editor.schema);
+  source.defaultValue = text;
+  editor.commands.setContent(doc.toJSON());
 }
 
-function toggleSource() {
+function showSource(show: boolean) {
+  source.hidden = !show;
+  page.hidden = show;
+}
+
+async function toggleSource() {
   if (inSource()) {
-    applySource();
-    source.hidden = true;
-    page.hidden = false;
+    await applySource();
+    showSource(false);
   } else {
-    source.value = source.defaultValue = docToMarkdown(editor.state.doc);
-    source.hidden = false;
-    page.hidden = true;
+    source.value = source.defaultValue = await docToAsciidoc(editor.state.doc);
+    showSource(true);
   }
 }
 source.addEventListener('input', () => setDirty(true));
@@ -129,23 +139,23 @@ const confirmDiscard = () => !dirty || confirm('保存していない変更が�
 
 function newDocument() {
   if (!confirmDiscard()) return;
-  if (inSource()) toggleSource();
+  showSource(false);
   assets.clear();
-  loadMarkdown('');
+  setContent(editor.schema.topNodeType.createAndFill()!);
   setDocFont('');
   docName = '無題';
   folder = undefined;
   setDirty(false);
 }
 
-/** .md を読み込む。保存するときは文書フォルダにする */
+/** ファイル1つを読み込む。保存するときは文書フォルダにする */
 async function load(file: File) {
   try {
-    const markdown = await file.text();
+    const doc = await parse(await file.text(), /\.(md|markdown)$/i.test(file.name) ? 'markdown' : 'asciidoc');
     assets.clear();
-    if (inSource()) toggleSource();
+    showSource(false);
     setDocFont('');
-    loadMarkdown(markdown);
+    setContent(doc);
     docName = file.name.replace(/\.[^.]*$/, '');
     folder = undefined;
     setDirty(false);
@@ -165,13 +175,16 @@ async function openFolder() {
   try {
     const dir = await chooseDirectory();
     if (!dir) return;
-    const { markdown, settings } = await readFolder(dir, assets);
-    if (inSource()) toggleSource();
-    setDocFont(settings.font ?? '');
-    loadMarkdown(markdown);
-    folder = dir;
+    const content = await readFolder(dir, assets);
+    const doc = await parse(content.source, content.format);
+    showSource(false);
+    setDocFont(content.settings.font ?? '');
+    setContent(doc);
+    // このアプリ以外で作ったフォルダは、保存時に上書きの確認が出るようにする
+    folder = content.managed ? dir : undefined;
     docName = dir.name;
-    setDirty(false);
+    // Markdown から変換したものは、保存するまで AsciiDoc にならない
+    setDirty(content.format === 'markdown');
   } catch (e) {
     alert(`開けませんでした: ${(e as Error).message}`);
   }
@@ -179,10 +192,15 @@ async function openFolder() {
 
 /** 本文が変わっていなければ「保存済み」にする */
 async function writeTo(dir: FileSystemDirectoryHandle) {
-  applySource();
+  await applySource();
   const saved = editor.state.doc;
   const savedFont = docFont;
-  await writeFolder(dir, docToMarkdown(saved), imagePaths(), assets, savedFont ? { font: savedFont } : {});
+  const removeOld =
+    (await hasLegacyDocument(dir)) &&
+    confirm('以前の README.md を削除して README.adoc に置き換えますか？\n残すと GitHub では README.md が表示されます。');
+  const text = await docToAsciidoc(saved);
+  await writeFolder(dir, text, imagePaths(), assets, savedFont ? { font: savedFont } : {});
+  if (removeOld) await removeLegacyDocument(dir);
   folder = dir;
   docName = dir.name;
   setDirty(editor.state.doc !== saved || docFont !== savedFont);
@@ -209,7 +227,7 @@ function imagePaths() {
 }
 
 async function save() {
-  if (!canUseFolders()) return exportMarkdown();
+  if (!canUseFolders()) return exportFile();
   if (!folder) return saveToFolder();
   try {
     await writeTo(folder);
@@ -218,18 +236,19 @@ async function save() {
   }
 }
 
-function exportMarkdown() {
-  applySource();
-  download(docToMarkdown(editor.state.doc), `${docName}.md`);
+async function exportFile() {
+  await applySource();
+  const saved = editor.state.doc;
+  download(await docToAsciidoc(saved), `${docName}.adoc`);
   // フォルダに保存できないブラウザでは、これが唯一の保存手段
   if (canUseFolders()) return;
   if (imagePaths().size > 0 || docFont) {
     alert('このブラウザでは画像と基本フォントを保存できません。Chrome か Edge でフォルダに保存してください。');
-  } else setDirty(false);
+  } else setDirty(editor.state.doc !== saved);
 }
 
-function print() {
-  if (inSource()) toggleSource();
+async function print() {
+  if (inSource()) await toggleSource();
   window.print();
 }
 
@@ -247,7 +266,7 @@ buildRibbon(editor, $('tabs'), $('tools'), {
   save,
   openFolder,
   saveToFolder,
-  exportMarkdown,
+  exportFile,
   print,
   insertImage,
   documentFont: () => docFont,
@@ -279,7 +298,7 @@ window.addEventListener(
   'drop',
   (e) => {
     const file = e.dataTransfer?.files[0];
-    if (!file || !/\.(md|markdown)$/i.test(file.name)) return;
+    if (!file || !/\.(adoc|asciidoc|md|markdown)$/i.test(file.name)) return;
     e.preventDefault();
     e.stopPropagation();
     if (confirmDiscard()) void load(file);

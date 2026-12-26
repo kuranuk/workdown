@@ -1,131 +1,169 @@
 // @vitest-environment jsdom
 import { getSchema } from '@tiptap/core';
 import { describe, expect, it } from 'vitest';
+import { asciidocToDoc, docToAsciidoc } from '../src/asciidoc';
 import { AssetStore } from '../src/assets';
 import { cssValue } from '../src/css';
 import { extensions } from '../src/extensions';
-import { docToMarkdown, markdownToDoc } from '../src/markdown';
+import { markdownToDoc } from '../src/markdown-import';
 
 const schema = getSchema(extensions());
 
 const text = (t: string, ...marks: object[]) => ({ type: 'text', text: t, ...(marks.length ? { marks } : {}) });
+const mark = (type: string, attrs?: object) => ({ type, ...(attrs ? { attrs } : {}) });
 const p = (...content: object[]) => ({ type: 'paragraph', content });
+const aligned = (textAlign: string, t: string) => ({ type: 'paragraph', attrs: { textAlign }, content: [text(t)] });
 const cell = (type: string, t: string, attrs = {}) => ({ type, attrs, content: [p(text(t))] });
+const td = (t: string, attrs = {}) => cell('tableCell', t, attrs);
+const th = (t: string, attrs = {}) => cell('tableHeader', t, attrs);
 const row = (...content: object[]) => ({ type: 'tableRow', content });
 const table = (...content: object[]) => ({ type: 'table', content });
-const list = (type: string, item: string, t: string, attrs = {}) => ({
-  type,
-  content: [{ type: item, attrs, content: [p(text(t))] }],
-});
+const item = (t: string, ...rest: object[]) => ({ type: 'listItem', content: [p(text(t)), ...rest] });
+const bullets = (...content: object[]) => ({ type: 'bulletList', content });
+const heading = (level: number, t: string) => ({ type: 'heading', attrs: { level }, content: [text(t)] });
 
-function roundTrip(...content: object[]) {
+async function roundTrip(...content: object[]) {
   const doc = schema.nodeFromJSON({ type: 'doc', content });
-  const markdown = docToMarkdown(doc);
-  expect(markdownToDoc(markdown, schema).toJSON()).toEqual(doc.toJSON());
-  return markdown;
+  const source = await docToAsciidoc(doc);
+  expect((await asciidocToDoc(source, schema)).toJSON()).toEqual(doc.toJSON());
+  return source;
 }
 
-describe('Markdown 変換', () => {
-  it('単純な表は GFM の表になる', () => {
-    const md = roundTrip(table(row(cell('tableHeader', '品名'), cell('tableHeader', 'a|b')), row(cell('tableCell', 'りんご'), cell('tableCell', '100'))));
-    expect(md).toContain('| 品名 | a\\|b |');
-    expect(md).not.toContain('<table');
+/** HTML の埋め込みを使わずに書けること */
+async function native(...content: object[]) {
+  const source = await roundTrip(...content);
+  expect(source).not.toContain('++++\n');
+  return source;
+}
+
+describe('AsciiDoc: 表', () => {
+  it('単純な表', async () => {
+    const out = await native(table(row(th('品名'), th('a|b')), row(td('りんご'), td('100'))));
+    expect(out).toContain('[%header,cols="2*"]\n|===\n|品名 |a&#124;b\n\n|りんご\n|100\n|===');
   });
 
-  it('列幅・塗り・列揃え・セル内改行は Markdown の表のまま保持する', () => {
-    const right = (t: string) => ({ type: 'paragraph', attrs: { textAlign: 'right' }, content: [text(t)] });
-    const lines = p(text('上'), { type: 'hardBreak' }, text('下'));
+  it('結合・列幅・塗り', async () => {
     const fill = cssValue('background-color', '#dbe9f7');
-    const md = roundTrip(
+    const out = await native(
       table(
-        row(cell('tableHeader', '品名', { colwidth: [120] }), { type: 'tableHeader', content: [right('金額')] }),
-        row({ type: 'tableCell', attrs: { colwidth: [120], backgroundColor: fill }, content: [lines] }, {
-          type: 'tableCell',
-          content: [right('100')],
-        }),
+        row(th('A', { colwidth: [120] }), th('B', { colwidth: [200] }), th('C', { colwidth: [80] })),
+        row(td('縦', { rowspan: 2, colwidth: [120] }), td('横', { colspan: 2, colwidth: [200, 80], backgroundColor: fill })),
+        row(td('x', { colwidth: [200] }), td('y', { colwidth: [80] })),
       ),
     );
-    expect(md).toContain('<!-- table {"widths":[120,null],');
-    expect(md).toContain('| --- | ---: |\n| 上<br>下 | 100 |');
-    expect(md).not.toContain('<table');
+    expect(out).toContain('cols="120,200,80",widths="120,200,80"');
+    expect(out).toContain('.2+|縦\n2+|横');
+    expect(out).toContain(`fills="1:1=${fill}"`);
   });
 
-  it('日本語に隣接する太字があっても表は Markdown のまま', () => {
-    const bold = p(text('は'), text('「重要」', { type: 'bold' }), text('です'));
-    const md = roundTrip(table(row(cell('tableHeader', 'a')), row({ type: 'tableCell', content: [bold] })));
-    expect(md).toContain('| は<strong>「重要」</strong>です |');
-  });
-
-  it('行を追加して列幅が欠けたセルは、列の幅にそろえる', () => {
-    const doc = schema.nodeFromJSON({
-      type: 'doc',
-      content: [table(row(cell('tableHeader', 'a', { colwidth: [90] })), row(cell('tableCell', 'b')))],
-    });
-    const md = docToMarkdown(doc);
-    expect(md).not.toContain('<table');
-    expect(markdownToDoc(md, schema).firstChild!.lastChild!.firstChild!.attrs.colwidth).toEqual([90]);
-  });
-
-  it('表の後ろの空段落と余分な空行は出力しない', () => {
-    const doc = schema.nodeFromJSON({
-      type: 'doc',
-      content: [table(row(cell('tableHeader', 'a'))), { type: 'paragraph' }],
-    });
-    expect(docToMarkdown(doc)).toBe('| a |\n| --- |\n');
-  });
-
-  it('結合した表は行ごとに改行した HTML で保持する', () => {
-    const md = roundTrip(
+  it('セルの揃え・複数段落・箇条書き・改行・見出し列', async () => {
+    const out = await native(
       table(
-        row(cell('tableHeader', '見出し', { colspan: 2 })),
-        row(cell('tableCell', 'A', { backgroundColor: 'rgb(219, 233, 247)' }), cell('tableCell', 'B', { colwidth: [120] })),
+        row(th('項目'), th('内容')),
+        row(th('右'), { type: 'tableCell', content: [aligned('right', '100')] }),
+        row(th('複数'), { type: 'tableCell', content: [p(text('一')), p(text('二'), { type: 'hardBreak' }, text('三'))] }),
+        row(th('箇条書き'), { type: 'tableCell', content: [bullets(item('あ'), item('い'))] }),
       ),
     );
-    expect(md).toContain('<table>\n<tbody>\n<tr>\n<th colspan="2"><p>見出し</p></th>\n</tr>');
+    expect(out).toContain('h|右\n>|100');
+    expect(out).toContain('a|* あ\n* い');
   });
 
-  it('日本語に隣接する太字が壊れない', () => {
-    roundTrip(p(text('これは'), text('「重要」', { type: 'bold' }), text('です')));
+  it('見出し行のない表', async () => {
+    await native(table(row(td('a'), td('b'))));
   });
 
-  it('書式・揃え・記号', () => {
-    const md = roundTrip(
-      { type: 'heading', attrs: { level: 2 }, content: [text('題名')] },
-      { type: 'paragraph', attrs: { textAlign: 'center' }, content: [text('中央')] },
-      p(text('<b>タグ</b> &amp; *記号* [x]')),
-      p(text('赤', { type: 'textStyle', attrs: { color: cssValue('color', '#d32f2f') } }), text('下線', { type: 'underline' }), text('x`y', { type: 'code' })),
+  it('表の中の表は HTML で保持する', async () => {
+    const nested = table(row(td('x')));
+    const out = await roundTrip(table(row({ type: 'tableCell', content: [nested] })));
+    expect(out).toContain('++++\n<div data-wd-raw>');
+  });
+});
+
+describe('AsciiDoc: 本文', () => {
+  it('日本語に隣接する装飾', async () => {
+    for (const type of ['bold', 'italic', 'strike', 'underline', 'highlight', 'subscript', 'superscript', 'code']) {
+      await native(p(text('これは'), text('「重要」', mark(type)), text('です')));
+    }
+  });
+
+  it('記法に見える文字', async () => {
+    for (const s of [
+      '**x** __y__ `z` #h# ~s~ ^p^',
+      '. 番号ではない',
+      '* 箇条書きではない',
+      '== 見出しではない',
+      'NOTE: 注記ではない',
+      '(C) -- ... -> don\'t {name} <b> &amp; [a] |',
+      'https://example.com は文字',
+      '// コメントではない',
+      'include::x[]',
+      '1. a',
+      '　全角の字下げ　',
+    ]) {
+      await native(p(text(s)));
+    }
+  });
+
+  it('行頭・行末や連続した半角空白があっても HTML にならない', async () => {
+    const doc = schema.nodeFromJSON({ type: 'doc', content: [p(text('  入力中の  文 '))] });
+    expect(await docToAsciidoc(doc)).toBe('入力中の 文\n');
+  });
+
+  it('色・フォント・リンク・画像', async () => {
+    const out = await native(
+      p(
+        text('赤', mark('textStyle', { color: cssValue('color', '#d32f2f') })),
+        text('リンク', mark('link', { href: 'https://example.com/a_b' })),
+        { type: 'image', attrs: { src: 'images/a.png', alt: '図, 1' } },
+        { type: 'image', attrs: { src: 'images/a.png', alt: '図', width: 200 } },
+      ),
+    );
+    expect(out).toContain('image:images/a.png[図,width=200]');
+  });
+
+  it('見出し・揃え・区切り・コード・引用', async () => {
+    const out = await native(
+      heading(1, '一'),
+      heading(3, '三'),
+      heading(6, '六'),
+      aligned('center', '中央'),
       { type: 'paragraph' },
+      { type: 'horizontalRule' },
       { type: 'pageBreak' },
-      { type: 'codeBlock', content: [text('a\n\n```\nb')] },
+      { type: 'codeBlock', attrs: { language: 'mermaid' }, content: [text('graph LR\n  A --> B')] },
+      { type: 'codeBlock', content: [text('a\n\n----\nb')] },
+      { type: 'blockquote', content: [p(text('引用')), { type: 'blockquote', content: [p(text('二重'))] }] },
+      p(text('末尾')),
     );
-    expect(md).toContain('## 題名');
-    expect(md).toContain('<span style="color: rgb(211, 47, 47)">赤</span>');
+    expect(out).toContain('== 一');
+    expect(out).toContain('[source,mermaid]\n----\ngraph LR');
   });
 
-  it('リスト', () => {
-    const md = roundTrip(
-      list('bulletList', 'listItem', 'あ'),
-      list('bulletList', 'listItem', 'い'),
-      list('orderedList', 'listItem', 'う'),
-      list('taskList', 'taskItem', 'え', { checked: true }),
+  it('リスト', async () => {
+    const out = await native(
+      bullets(item('あ', bullets(item('子'))), item('い', p(text('続きの段落')))),
+      bullets(item('別のリスト')),
+      { type: 'orderedList', attrs: { start: 3 }, content: [item('三')] },
+      { type: 'taskList', content: [{ type: 'taskItem', attrs: { checked: true }, content: [p(text('済'))] }] },
+      p(text('末尾')),
     );
-    expect(md).toContain('- [x] え');
+    expect(out).toContain('* あ\n** 子');
+    expect(out).toContain('* [x] 済');
   });
 
-  it('画像 (幅指定あり・なし)', () => {
-    const md = roundTrip(
-      p({ type: 'image', attrs: { src: 'images/a.png', alt: '図' } }),
-      p({ type: 'image', attrs: { src: 'images/a.png', alt: '図', width: 200 } }),
-    );
-    expect(md).toContain('![図](images/a.png)');
-    expect(md).toContain('width="200"');
+  it('危険な内容は取り込まない', async () => {
+    const source = '++++\n<script>alert(1)</script><img src="x" onerror="alert(1)">\n++++\n\nlink:javascript:alert(1)[a]\n\ninclude::/etc/passwd[]';
+    const json = JSON.stringify((await asciidocToDoc(source, schema)).toJSON());
+    expect(json).not.toMatch(/onerror|"href":"javascript|root:/);
   });
+});
 
-  it('危険な HTML は取り込まない', () => {
-    const doc = markdownToDoc('<script>alert(1)</script>\n\n<img src="x" onerror="alert(1)">\n\n[a](javascript:alert(1))', schema);
-    const json = JSON.stringify(doc.toJSON());
-    expect(json).not.toMatch(/alert\(1\)"|onerror|"type":"link"/);
-    expect(docToMarkdown(doc)).not.toMatch(/<script|onerror/);
+describe('Markdown の読み込み', () => {
+  it('以前の版の表の指定とチェックリストを読める', () => {
+    const doc = markdownToDoc('<!-- table {"widths":[120,null]} -->\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n- [x] 済\n', schema);
+    expect(doc.firstChild!.firstChild!.firstChild!.attrs.colwidth).toEqual([120]);
+    expect(doc.child(1).type.name).toBe('taskList');
   });
 });
 

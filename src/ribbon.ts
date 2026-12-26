@@ -10,7 +10,7 @@ export interface Actions {
   save(): void;
   openFolder(): void;
   saveToFolder(): void;
-  exportMarkdown(): void;
+  exportFile(): void;
   print(): void;
   insertImage(): void;
   documentFont(): string;
@@ -204,14 +204,14 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
       group(
         'ファイル',
         button('新規', '新しい文書', actions.newDocument),
-        folderButton('フォルダを開く', 'README.md と images/ のある文書フォルダを開く', actions.openFolder),
+        folderButton('フォルダを開く', 'README.adoc と images/ のある文書フォルダを開く', actions.openFolder),
         button('保存', '保存 (Ctrl+S)', actions.save),
         folderButton('別のフォルダに保存', '選んだフォルダに保存する (Ctrl+Shift+S)', actions.saveToFolder),
       ),
       group(
-        'Markdown',
-        button('.md を開く', 'Markdown ファイルを開く (Ctrl+O)', actions.open),
-        button('.md 書き出し', '本文だけを Markdown で書き出す (画像は含みません)', actions.exportMarkdown),
+        'ファイル単体',
+        button('ファイルを開く', '.adoc / .md ファイルを開く (Ctrl+O)', actions.open),
+        button('.adoc 書き出し', '本文だけを AsciiDoc で書き出す (画像は含みません)', actions.exportFile),
       ),
       group('出力', button('印刷 / PDF', '印刷・PDF として保存', actions.print)),
     ],
@@ -312,7 +312,7 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
       group(
         '表示',
         button('見出し一覧', 'ナビゲーションを表示', actions.toggleOutline),
-        button('Markdown', 'Markdown ソースを表示・編集', actions.toggleSource),
+        button('AsciiDoc', 'AsciiDoc ソースを表示・編集', actions.toggleSource),
         select(
           '拡大率',
           [50, 75, 90, 100, 125, 150, 200].map((n): [string, string] => [String(n / 100), `${n}%`]),

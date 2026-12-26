@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AssetStore } from '../src/assets';
-import { overwriteWarning, readFolder, writeFolder } from '../src/folder';
+import { hasLegacyDocument, overwriteWarning, readFolder, writeFolder } from '../src/folder';
 
 /** File System Access API の必要な部分だけをメモリ上に作る */
 class Dir {
@@ -47,16 +47,21 @@ const handle = (dir: Dir) => dir as unknown as FileSystemDirectoryHandle;
 const text = (data?: Uint8Array) => new TextDecoder().decode(data);
 
 describe('フォルダ形式', () => {
-  it('README.md・images・manifest.json を書いて読み戻せる', async () => {
+  it('README.adoc・images・manifest.json を書いて読み戻せる', async () => {
     const dir = new Dir('doc');
     const store = new AssetStore();
     const image = store.add('図.png', 'image/png', new Uint8Array([1, 2]));
-    await writeFolder(handle(dir), '# 本文\n', [image], store, { font: 'serif' });
-    expect(text(dir.files.get('README.md'))).toBe('# 本文\n');
+    await writeFolder(handle(dir), '== 本文\n', [image], store, { font: 'serif' });
+    expect(text(dir.files.get('README.adoc'))).toBe('== 本文\n');
     expect([...dir.dirs.get('images')!.files.keys()]).toEqual(['図.png']);
 
     const other = new AssetStore();
-    expect(await readFolder(handle(dir), other)).toEqual({ markdown: '# 本文\n', settings: { font: 'serif' } });
+    expect(await readFolder(handle(dir), other)).toEqual({
+      source: '== 本文\n',
+      format: 'asciidoc',
+      settings: { font: 'serif' },
+      managed: true,
+    });
     expect(other.get(image)).toEqual(new Uint8Array([1, 2]));
   });
 
@@ -74,15 +79,24 @@ describe('フォルダ形式', () => {
     const dir = new Dir('doc');
     const store = new AssetStore();
     store.set('images/../x', new Uint8Array([1]));
-    dir.files.set('manifest.json', new TextEncoder().encode('{"format":"workdown","version":1,"images":["README.md","images/.."]}'));
+    dir.files.set('manifest.json', new TextEncoder().encode('{"format":"workdown","version":1,"images":["README.adoc","images/.."]}'));
     await writeFolder(handle(dir), 'a', ['images/../x'], store);
-    expect([...dir.files.keys()].sort()).toEqual(['README.md', 'manifest.json']);
+    expect([...dir.files.keys()].sort()).toEqual(['README.adoc', 'manifest.json']);
   });
 
-  it('既存の README.md を上書きする前に警告する', async () => {
+  it('既存の README.adoc を上書きする前に警告する', async () => {
     const dir = new Dir('repo');
     expect(await overwriteWarning(handle(dir))).toBeNull();
-    dir.files.set('README.md', new TextEncoder().encode('# 手書き'));
+    dir.files.set('README.adoc', new TextEncoder().encode('# 手書き'));
     expect(await overwriteWarning(handle(dir))).toContain('Workdown で作られたものではありません');
+  });
+
+  it('Markdown で保存した版 1 のフォルダを読める', async () => {
+    const dir = new Dir('old');
+    const encode = (t: string) => new TextEncoder().encode(t);
+    dir.files.set('README.md', encode('# 旧'));
+    dir.files.set('manifest.json', encode('{"format":"workdown","version":1}'));
+    expect(await readFolder(handle(dir), new AssetStore())).toMatchObject({ source: '# 旧', format: 'markdown' });
+    expect(await hasLegacyDocument(handle(dir))).toBe(true);
   });
 });

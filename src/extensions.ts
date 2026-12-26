@@ -155,7 +155,19 @@ export function extensions(): Extensions {
     Color.extend({ addGlobalAttributes: () => [] }),
     FontSize.extend({ addGlobalAttributes: () => [] }),
     FontFamily.extend({ addGlobalAttributes: () => [] }),
-    Highlight.configure({ multicolor: true }),
+    // 色のない蛍光ペンが空文字にならないようにする
+    Highlight.extend({
+      addAttributes() {
+        return {
+          color: {
+            default: null,
+            parseHTML: (el: HTMLElement) => el.getAttribute('data-color') || rawStyle(el, 'background-color'),
+            renderHTML: (attrs: Record<string, unknown>) =>
+              attrs.color ? { 'data-color': attrs.color, style: `background-color: ${attrs.color}` } : {},
+          },
+        };
+      },
+    }).configure({ multicolor: true }),
     Subscript,
     Superscript,
     TaskList,
