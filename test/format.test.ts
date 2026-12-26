@@ -153,8 +153,10 @@ describe('AsciiDoc: 本文', () => {
 
   it('危険な内容は取り込まない', async () => {
     const source = '++++\n<script>alert(1)</script><img src="x" onerror="alert(1)">\n++++\n\nlink:javascript:alert(1)[a]\n\ninclude::/etc/passwd[]';
-    const json = JSON.stringify((await asciidocToDoc(source, schema)).toJSON());
-    expect(json).not.toMatch(/onerror|"href":"javascript|root:/);
+    const doc = await asciidocToDoc(source, schema);
+    // 原文のブロックでは文字として持つだけで、要素やリンクにはしない
+    const json = JSON.stringify(doc.toJSON());
+    expect(json).not.toMatch(/"type":"(link|image)"|root:/);
   });
 });
 
@@ -199,11 +201,62 @@ describe('AsciiDoc: 注記・脚注・目次・タイトル', () => {
     expect(out).toContain(':toc: macro\n:toc-title: 目次\n:toclevels: 3\n\n== 一\n\ntoc::[]');
     await native({ type: 'toc' }, p(text('見出しのない文書')));
   });
+});
 
-  it('手書きの :toc: と :sectnums: は番号を本文に取り込まない', async () => {
-    const doc = await asciidocToDoc('= T\n:toc:\n:sectnums:\n\n== A\n\nx', schema);
-    expect(doc.firstChild!.type.name).toBe('toc');
-    expect(doc.textContent).toBe('TAx');
+describe('AsciiDoc: 対応していない記法', () => {
+  const cases = {
+    著者: '= 文書\n著者名 <a@example.com>\nv1.0, 2026-01-01',
+    目次指定: '= T\n:toc:\n:sectnums:',
+    属性: ':product: Workdown',
+    属性の参照: '{product} です',
+    コメント: '// 行コメント\n本文',
+    ブロックコメント: '////\n\nコメント\n\n////',
+    条件分岐: 'ifdef::env-github[]\n\nGitHubのみ\n\nendif::[]',
+    取り込み: 'include::part.adoc[]',
+    定義リスト: '用語:: 説明\n\n別の用語:: 別の説明',
+    例: '====\n例\n====',
+    サイドバー: '.補足\n****\n内容\n****',
+    整形済み: '....\nliteral\n....',
+    詩: '[verse, 作者]\n____\n詩の行\n____',
+    引用の出典: '[quote, 作者]\n____\n引用\n____',
+    コード注釈: '[source,js]\n----\nlet a; // <1>\n----\n<1> 説明',
+    ファイル名: '.main.js\n[source,js,linenums]\n----\nlet a;\n----',
+    数式: 'stem:[x^2]',
+    図: '[mermaid]\n----\ngraph LR\n----',
+    表の指定: '[cols="1,3",frame=none]\n|===\n|a |b\n|===',
+    役割: '[.big]##大##',
+    ID: '[#my-id]\n段落',
+    相互参照: '<<intro,はじめに>>',
+    アンカー: '[[intro]]\n== はじめに',
+    脚注の再利用: '本文footnote:disclaimer[内容]',
+    リストの指定: '[square]\n* a',
+    動画: 'video::a.mp4[]',
+    閉じていない区切り: '----\n書きかけ',
+  };
+
+  it.each(Object.entries(cases))('%s を原文のまま保つ', async (_name, source) => {
+    const doc = await asciidocToDoc(source, schema);
+    expect(await docToAsciidoc(doc)).toBe(`${source}\n`);
+  });
+
+  it('前後を編集できる内容にしても、原文は変わらない', async () => {
+    const source = '== 見出し\n\n本文です。\n\n// メモ\n\n* a\n* b\n\n用語:: 説明\n';
+    const doc = await asciidocToDoc(source, schema);
+    expect(doc.content.content.map((n) => n.type.name)).toEqual(['heading', 'paragraph', 'asciidoc', 'bulletList', 'asciidoc']);
+    expect(await docToAsciidoc(doc)).toBe(source);
+  });
+
+  it('手書きでも対応している記法は、画面で編集できる', async () => {
+    const doc = await asciidocToDoc("== A\n*太字* と _斜体_ です。\n\nIt's (C)\n\n* 一\n\n* 二\n\n[NOTE]\n====\n注\n====", schema);
+    expect(doc.content.content.map((n) => n.type.name)).not.toContain('asciidoc');
+  });
+
+  it('題名と属性のある文書に目次を足しても、題名が先頭に残る', async () => {
+    const doc = await asciidocToDoc('= 文書\n著者\n\n本文', schema);
+    const next = doc.copy(doc.content.addToEnd(schema.nodes.toc.create()));
+    const out = await docToAsciidoc(next);
+    expect(out.startsWith('= 文書\n著者\n:toc: macro\n')).toBe(true);
+    expect(await docToAsciidoc(await asciidocToDoc(out, schema))).toBe(out);
   });
 });
 

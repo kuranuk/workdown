@@ -80,6 +80,8 @@ main { flex: 1; display: flex; min-height: 0; }
 .wd-toc a { display: block; cursor: pointer; }
 .wd-toc a:hover { color: #2b579a; text-decoration: underline; }
 
+.tiptap [data-asciidoc] { margin: .7em 0; padding: 6px 12px; border: 1px dashed #999; background: #fafafa; font: 9.5pt/1.6 ui-monospace, monospace; white-space: pre-wrap; }
+.tiptap [data-asciidoc]::before { content: "AsciiDoc (原文のまま保存します)"; display: block; font: 8pt system-ui, sans-serif; color: #888; user-select: none; }
 .tiptap [data-admonition] { display: flex; flex-direction: column; margin: .7em 0; padding: 6px 12px; border-left: 4px solid #2b579a; background: #f2f6fc; }
 .tiptap [data-admonition]::before { font-weight: 600; content: "注記"; }
 .tiptap [data-admonition="tip"] { border-color: #2e7d32; background: #f1f8f1; }

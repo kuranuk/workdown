@@ -21,6 +21,10 @@ export class AssetStore {
     this.files.clear();
   }
 
+  paths() {
+    return [...this.files.keys()];
+  }
+
   set(path: string, data: Uint8Array) {
     this.files.set(path, data);
   }

@@ -10,7 +10,7 @@ import Superscript from '@tiptap/extension-superscript';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { assets } from './assets';
 import { cssValue } from './css';
-import { Admonition, CaptionTable, Footnote, Toc } from './word';
+import { Admonition, AsciidocBlock, CaptionTable, Footnote, Toc } from './word';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -194,5 +194,6 @@ export function extensions(): Extensions {
     Admonition,
     Footnote,
     Toc,
+    AsciidocBlock,
   ];
 }

@@ -245,6 +245,11 @@ function imagePaths() {
   const paths = new Set<string>();
   editor.state.doc.descendants((node) => {
     if (node.type.name === 'image') paths.add(node.attrs.src);
+    // 原文のブロックから参照している画像も残す
+    if (node.type.name === 'asciidoc') {
+      const referred = assets.paths().filter((path) => node.textContent.includes(path.slice('images/'.length)));
+      referred.forEach((path) => paths.add(path));
+    }
   });
   return paths;
 }

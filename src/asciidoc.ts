@@ -1,9 +1,11 @@
 /**
  * 文書 <-> AsciiDoc の変換。
  * 書き出した結果は読み戻して照合し、記法で正しく表せないブロックだけを HTML の埋め込みにする。
+ * 読み込みでは、画面の機能で書き戻せない記法を「AsciiDoc ブロック」として原文のまま持つ。
  */
 import { Html5Converter, load, LoggerManager, NullLogger, type AbstractBlock } from '@asciidoctor/core';
 import { DOMSerializer, Fragment, type Mark, type Node as PMNode, type Schema } from '@tiptap/pm/model';
+import { hasHiddenSyntax, splitSource } from './chunks';
 import { parseBody, toDoc, toTaskList } from './html';
 import { canonicalize, columnWidths } from './tables';
 import { TOC_LEVELS } from './word';
@@ -17,13 +19,16 @@ LoggerManager.setLogger(new NullLogger());
 
 // ---- 読み込み ----
 
-export async function asciidocToDoc(source: string, schema: Schema): Promise<PMNode> {
+const loadOptions = () => ({
   // secure: include:: などで外部のファイルを読ませない
-  const document = await load(source, {
-    safe: 'secure',
-    // 番号が見出しやタイトルの文字として取り込まれないようにする
-    attributes: { showtitle: '', 'sectids!': '', 'sectnums!': '', 'table-caption!': '', 'figure-caption!': '' },
-  });
+  safe: 'secure' as const,
+  // 番号が見出しやタイトルの文字として取り込まれないようにする
+  attributes: { showtitle: '', 'sectids!': '', 'sectnums!': '', 'table-caption!': '', 'figure-caption!': '' },
+});
+
+/** 画面の形式への変換。対応していない記法は失われる */
+async function convert(source: string, schema: Schema): Promise<PMNode> {
+  const document = await load(source, loadOptions());
 
   // 列幅と塗りは表の独自属性にあるので、HTML の表と対応がつくように目印をつける
   const tables = document.findBy({ context: 'table', traverseDocuments: true }) as AbstractBlock[];
@@ -34,13 +39,6 @@ export async function asciidocToDoc(source: string, schema: Schema): Promise<PMN
 
   const body = parseBody(await document.convert());
   normalize(body);
-  // :toc: (位置指定なし) の目次は先頭に置く
-  const placement = document.getAttribute('toc-placement');
-  if (document.hasAttribute('toc') && placement !== 'macro' && placement !== 'preamble') {
-    body.querySelector('#toc')?.remove();
-    body.prepend(body.ownerDocument.createElement('div'));
-    body.firstElementChild!.setAttribute('data-toc', '');
-  }
   formats.forEach(({ widths, fills }, i) => {
     const table = body.querySelector<HTMLTableElement>(`table.wd-table-${i}`);
     if (table) applyFormat(table, String(widths ?? ''), String(fills ?? ''));
@@ -153,6 +151,68 @@ function normalize(body: HTMLElement) {
 
 // ---- 書き出し ----
 
+/** 表示結果の比較用。記号の自動置換だけは、置換後の文字と同じとみなす */
+async function rendered(source: string): Promise<string> {
+  const html = await (await load(source, loadOptions())).convert();
+  return html
+    // 注記の中の段落が1つだけなら「NOTE: 本文」の形と同じとみなす
+    .replace(/(<td class="content">)\s*<div class="paragraph">\s*<p>((?:(?!<\/p>)[\s\S])*)<\/p>\s*<\/div>(\s*<\/td>)/g, '$1 $2 $3')
+    .replace(/&#(169|174|8482|8212|8201|8203|8230|8594|8658|8592|8656|8217);/g, (_m, code) => String.fromCodePoint(Number(code)))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const nodesOf = (parent: PMNode) => {
+  const list: PMNode[] = [];
+  parent.forEach((child) => list.push(child));
+  return list;
+};
+
+const attributesOf = (line: string) => /^\[(.*)\]$/.exec(line)?.[1].match(/(?:"[^"]*"|[^,"])+/g)?.map((a) => a.trim()) ?? [];
+
+/** ブロックのタイトル行と属性の指定が、書き戻しにも残っているか */
+function keepsAttributes(source: string, output: string): boolean {
+  const lines = output.split('\n');
+  const kept = new Set(lines.flatMap(attributesOf));
+  // [NOTE] などは「NOTE: 本文」の形でも書ける
+  lines.forEach((line) => kept.add(/^(NOTE|TIP|IMPORTANT|WARNING|CAUTION): /.exec(line)?.[1] ?? ''));
+  return source.split('\n').every((line) => {
+    if (/^\.[^\s.]/.test(line)) return lines.includes(line);
+    return attributesOf(line).every((a) => kept.has(a));
+  });
+}
+
+/** 画面の機能で同じ内容に書き戻せるなら、変換した内容を返す */
+async function editable(chunk: string, schema: Schema): Promise<PMNode[] | null> {
+  if (hasHiddenSyntax(chunk)) return null;
+  const doc = await convert(chunk, schema);
+  const nodes = nodesOf(doc);
+  // このアプリが書いたとおりなら、読み戻しの確認は要らない
+  for (const level of [0, 1, 2] as const) {
+    try {
+      if (blocks(doc, context(level)) === chunk) return nodes;
+    } catch (e) {
+      if (!(e instanceof Unsupported)) throw e;
+    }
+  }
+  const output = (await serialize(doc)).replace(/\n+$/, '');
+  if (!keepsAttributes(chunk, output)) return null;
+  return (await rendered(chunk)) === (await rendered(output)) ? nodes : null;
+}
+
+/** このアプリが自動で付ける属性だけの先頭部分 */
+const isGenerated = (chunk: string) =>
+  chunk === '//-' || chunk.split('\n').every((line) => GENERATED.includes(line));
+
+export async function asciidocToDoc(source: string, schema: Schema): Promise<PMNode> {
+  const nodes: PMNode[] = [];
+  for (const chunk of splitSource(source)) {
+    if (isGenerated(chunk)) continue;
+    nodes.push(...((await editable(chunk, schema)) ?? [schema.nodes.asciidoc.create(null, schema.text(chunk))]));
+  }
+  return nodes.length ? schema.topNodeType.create(null, nodes) : schema.topNodeType.createAndFill()!;
+}
+
 /** 記号の逃がし方。0: そのまま、1: 記法と解釈される箇所、2: 記号すべて */
 type Level = 0 | 1 | 2;
 
@@ -164,6 +224,14 @@ interface Context {
   lists: { bullet: number; ordered: number };
   quotes: number;
 }
+
+const context = (level: Level): Context => ({
+  level,
+  nested: false,
+  admonitions: 0,
+  lists: { bullet: 0, ordered: 0 },
+  quotes: 0,
+});
 
 /** 記法で表せない内容 */
 class Unsupported extends Error {}
@@ -318,6 +386,8 @@ function block(node: PMNode, context: Context): string {
     }
     case 'toc':
       return 'toc::[]';
+    case 'asciidoc':
+      return node.textContent;
     case 'horizontalRule':
       return "'''";
     case 'pageBreak':
@@ -428,13 +498,13 @@ function passthrough(node: PMNode): string {
 }
 
 const matches = async (source: string, doc: PMNode) =>
-  (await asciidocToDoc(source, doc.type.schema)).content.eq(doc.content);
+  (await convert(source, doc.type.schema)).content.eq(doc.content);
 
 async function verified(node: PMNode): Promise<string> {
   const single = node.type.schema.topNodeType.create(null, Fragment.from(node));
   for (const level of [0, 1, 2] as const) {
     try {
-      const out = block(node, { level, nested: false, admonitions: 0, lists: { bullet: 0, ordered: 0 }, quotes: 0 });
+      const out = block(node, context(level));
       if (await matches(out, single)) return out;
     } catch (e) {
       if (!(e instanceof Unsupported)) throw e;
@@ -444,16 +514,36 @@ async function verified(node: PMNode): Promise<string> {
   return passthrough(node);
 }
 
-/** 目次やタイトルを使う文書では、GitHub などで日本語の見出しになるよう先頭に指定を書く */
-function header(doc: PMNode): string {
+const TOC_ATTRIBUTES = [':toc: macro', ':toc-title: 目次', `:toclevels: ${TOC_LEVELS}`];
+const GENERATED = [...TOC_ATTRIBUTES, ':table-caption: 表', ':figure-caption: 図'];
+
+/** 目次やタイトルを使う文書では、GitHub などで日本語の見出しになるよう指定を書く */
+function attributeLines(doc: PMNode): string[] {
   const used = new Set<string>();
   doc.descendants((node) => {
-    if (node.type.name === 'toc') used.add(`:toc: macro\n:toc-title: 目次\n:toclevels: ${TOC_LEVELS}`);
+    if (node.type.name === 'toc') TOC_ATTRIBUTES.forEach((a) => used.add(a));
     if (node.type.name === 'table' && node.attrs.caption) used.add(':table-caption: 表');
     if (node.type.name === 'image' && node.attrs.caption) used.add(':figure-caption: 図');
   });
-  return used.size ? `${[...used].sort().join('\n')}\n\n` : '';
+  return GENERATED.filter((a) => used.has(a));
 }
+
+/** 指定を付ける。原文の「= 題名」があるときは、その直後に入れる */
+function withAttributes(doc: PMNode, parts: string[]): string {
+  const title = parts[0]?.startsWith('= ') ? parts[0] : null;
+  const defined = new Set(title?.split('\n').map((l) => l.split(' ')[0]));
+  const lines = attributeLines(doc).filter((a) => !defined.has(a.split(' ')[0]));
+  if (lines.length) {
+    if (title) parts[0] = [title, ...lines].join('\n');
+    else parts.unshift(lines.join('\n'));
+  }
+  return `${parts.join('\n\n')}\n`;
+}
+
+const isRaw = (node: PMNode) => node.type.name === 'asciidoc';
+
+/** 後ろにリストを続けるとまとまってしまうもの */
+const listLike = (node: PMNode) => isList(node) || (isRaw(node) && /^\s*([*.-]+|\d+\.)\s|::(\s|$)/m.test(node.textContent));
 
 /** 変更のないブロックは照合し直さない (ノードは不変なので結果も変わらない) */
 const cache = new WeakMap<PMNode, string>();
@@ -470,22 +560,43 @@ function withoutTrailingParagraph(doc: PMNode): PMNode {
   return automatic ? doc.copy(doc.content.cut(0, doc.content.size - last.nodeSize)) : doc;
 }
 
-export async function docToAsciidoc(source: PMNode): Promise<string> {
+async function serialize(source: PMNode): Promise<string> {
   const doc = withoutTrailingParagraph(canonicalize(source));
   const parts: string[] = [];
+  // 原文のブロックを除いた、ひと続きの部分ごとに全体を読み戻して確認する
+  let run: PMNode[] = [];
+  let start = 0;
+  const checkRun = async () => {
+    if (!run.length) return;
+    const part = doc.type.create(null, run);
+    if (!(await matches(parts.slice(start).join('\n\n'), part))) {
+      parts.splice(start, parts.length - start, ...run.map(passthrough));
+    }
+    run = [];
+  };
   let previous: PMNode | undefined;
   for (let i = 0; i < doc.childCount; i++) {
     const node = doc.child(i);
+    const separate = previous && isList(node) && listLike(previous);
+    previous = node;
+    if (isRaw(node)) {
+      await checkRun();
+      if (node.textContent.trim()) parts.push(node.textContent.replace(/\n+$/, ''));
+      start = parts.length;
+      continue;
+    }
     const original = source.child(i);
     let out = cache.get(original);
     if (out === undefined) cache.set(original, (out = await verified(node)));
-    if (previous && isList(previous) && isList(node)) parts.push('//-');
+    if (separate) {
+      parts.push('//-');
+      if (!run.length) start = parts.length;
+    }
+    run.push(node);
     parts.push(out);
-    previous = node;
   }
-  const result = `${header(doc)}${parts.join('\n\n')}\n`;
-  if (await matches(result, doc)) return result;
-  const raw: string[] = [];
-  doc.forEach((node) => raw.push(passthrough(node)));
-  return `${header(doc)}${raw.join('\n\n')}\n`;
+  await checkRun();
+  return withAttributes(doc, parts);
 }
+
+export const docToAsciidoc = serialize;

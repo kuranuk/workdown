@@ -1,7 +1,19 @@
-/** Word にある要素: 注記、脚注、目次、表と図のタイトル */
+/** Word にある要素 (注記、脚注、目次、表と図のタイトル) と、原文のまま持つブロック */
 import { Node, mergeAttributes, type Editor, type NodeViewRendererProps } from '@tiptap/core';
 import { Table, TableView } from '@tiptap/extension-table';
 import type { Node as PMNode } from '@tiptap/pm/model';
+
+/** 画面の機能で書き戻せない AsciiDoc の記法。原文を編集し、そのまま保存する */
+export const AsciidocBlock = Node.create({
+  name: 'asciidoc',
+  group: 'block',
+  content: 'text*',
+  marks: '',
+  code: true,
+  defining: true,
+  parseHTML: () => [{ tag: 'div[data-asciidoc]', preserveWhitespace: 'full' }],
+  renderHTML: ({ HTMLAttributes }) => ['div', mergeAttributes(HTMLAttributes, { 'data-asciidoc': '' }), 0],
+});
 
 export const ADMONITIONS = {
   note: '注記',
