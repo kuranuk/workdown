@@ -2,7 +2,8 @@ import { Editor } from '@tiptap/core';
 import { EditorState } from '@tiptap/pm/state';
 import { assets } from './assets';
 import { extensions } from './extensions';
-import { chooseFile, openDocument, saveFile, type OpenedFile } from './files';
+import { overwriteWarning, readFolder, writeFolder } from './folder';
+import { chooseDirectory, chooseFile, openDocument, saveFile, type OpenedFile } from './files';
 import { docToMarkdown, markdownToDoc } from './markdown';
 import { buildRibbon } from './ribbon';
 import { packWd, unpackWd } from './wdfile';
@@ -15,6 +16,8 @@ const outline = $('outline');
 
 let fileName = '無題.wd';
 let handle: FileSystemFileHandle | undefined;
+/** フォルダ形式で編集中の保存先 */
+let folder: FileSystemDirectoryHandle | undefined;
 let dirty = false;
 let docFont = '';
 
@@ -64,8 +67,8 @@ function insertImageFiles(list: FileList | undefined | null, at?: number): boole
 
 function setDirty(value: boolean) {
   dirty = value;
-  $('filename').textContent = (dirty ? '● ' : '') + fileName;
-  document.title = `${fileName.replace(/\.(wd|md|markdown)$/i, '')} - Workdown`;
+  $('filename').textContent = (dirty ? '● ' : '') + (folder ? `${folder.name}/` : fileName);
+  document.title = `${(folder?.name ?? fileName).replace(/\.(wd|md|markdown)$/i, '')} - Workdown`;
 }
 
 let refreshTimer = 0;
@@ -133,6 +136,7 @@ function newDocument() {
   setDocFont('');
   fileName = '無題.wd';
   handle = undefined;
+  folder = undefined;
   setDirty(false);
 }
 
@@ -155,6 +159,7 @@ async function load({ file, handle: fileHandle }: OpenedFile) {
     // .md を開いた場合は、上書きせず .wd として保存する
     fileName = isWd ? file.name : file.name.replace(/\.[^.]*$/, '') + '.wd';
     handle = isWd ? fileHandle : undefined;
+    folder = undefined;
     setDirty(false);
   } catch (e) {
     alert(`開けませんでした: ${(e as Error).message}`);
@@ -167,6 +172,48 @@ async function open() {
   if (opened) await load(opened);
 }
 
+async function openFolder() {
+  if (!confirmDiscard()) return;
+  try {
+    const dir = await chooseDirectory();
+    if (!dir) return;
+    const { markdown, settings } = await readFolder(dir, assets);
+    if (inSource()) toggleSource();
+    setDocFont(settings.font ?? '');
+    loadMarkdown(markdown);
+    folder = dir;
+    fileName = `${dir.name}.wd`;
+    handle = undefined;
+    setDirty(false);
+  } catch (e) {
+    alert(`開けませんでした: ${(e as Error).message}`);
+  }
+}
+
+/** 本文が変わっていなければ「保存済み」にする */
+async function writeTo(dir: FileSystemDirectoryHandle) {
+  applySource();
+  const saved = editor.state.doc;
+  const savedFont = docFont;
+  await writeFolder(dir, docToMarkdown(saved), imagePaths(), assets, savedFont ? { font: savedFont } : {});
+  folder = dir;
+  fileName = `${dir.name}.wd`;
+  handle = undefined;
+  setDirty(editor.state.doc !== saved || docFont !== savedFont);
+}
+
+async function saveToFolder() {
+  try {
+    const dir = await chooseDirectory();
+    if (!dir) return;
+    const warning = await overwriteWarning(dir);
+    if (warning && !confirm(warning)) return;
+    await writeTo(dir);
+  } catch (e) {
+    alert(`保存できませんでした: ${(e as Error).message}`);
+  }
+}
+
 function imagePaths() {
   const paths = new Set<string>();
   editor.state.doc.descendants((node) => {
@@ -177,6 +224,7 @@ function imagePaths() {
 
 async function save(as = false) {
   try {
+    if (folder && !as) return await writeTo(folder);
     applySource();
     const saved = editor.state.doc;
     const savedFont = docFont;
@@ -185,6 +233,7 @@ async function save(as = false) {
     if (!result) return;
     fileName = result.name;
     handle = result.handle;
+    folder = undefined;
     setDirty(editor.state.doc !== saved || docFont !== savedFont);
   } catch (e) {
     alert(`保存できませんでした: ${(e as Error).message}`);
@@ -214,6 +263,8 @@ buildRibbon(editor, $('tabs'), $('tools'), {
   open,
   save: () => save(),
   saveAs: () => save(true),
+  openFolder,
+  saveToFolder,
   exportMarkdown,
   print,
   insertImage,

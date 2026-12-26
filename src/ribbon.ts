@@ -1,6 +1,7 @@
 /** Word 風のリボン (タブ + ボタン)。表の中にカーソルがあると「表」タブが現れる */
 import type { ChainedCommands, Editor } from '@tiptap/core';
 import { cssValue } from './css';
+import { canUseFolders } from './files';
 import { availableFonts, canListLocalFonts, fontLabel, fontValue, localFonts, type Font } from './fonts';
 
 export interface Actions {
@@ -8,6 +9,8 @@ export interface Actions {
   open(): void;
   save(): void;
   saveAs(): void;
+  openFolder(): void;
+  saveToFolder(): void;
   exportMarkdown(): void;
   print(): void;
   insertImage(): void;
@@ -40,6 +43,15 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
     b.onclick = onClick;
     if (active) syncs.push(() => b.classList.toggle('active', active()));
     if (enabled) syncs.push(() => (b.disabled = !enabled()));
+    return b;
+  }
+
+  function folderButton(label: string, title: string, onClick: () => void) {
+    const b = button(label, title, onClick);
+    if (!canUseFolders()) {
+      b.disabled = true;
+      b.title = 'フォルダ形式は Chrome / Edge で使えます';
+    }
     return b;
   }
 
@@ -195,7 +207,12 @@ export function buildRibbon(editor: Editor, tabBar: HTMLElement, tools: HTMLElem
         button('新規', '新しい文書', actions.newDocument),
         button('開く', '開く (Ctrl+O)', actions.open),
         button('保存', '保存 (Ctrl+S)', actions.save),
-        button('別名で保存', '名前を付けて保存 (Ctrl+Shift+S)', actions.saveAs),
+        button('別名で保存', '.wd ファイルに名前を付けて保存 (Ctrl+Shift+S)', actions.saveAs),
+      ),
+      group(
+        'フォルダ (Git 管理向け)',
+        folderButton('フォルダを開く', 'README.md と images/ のあるフォルダを開く', actions.openFolder),
+        folderButton('フォルダに保存', '選んだフォルダに README.md と images/ を書き出す', actions.saveToFolder),
       ),
       group(
         '出力',

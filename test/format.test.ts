@@ -34,14 +34,56 @@ describe('Markdown 変換', () => {
     expect(md).not.toContain('<table');
   });
 
-  it('結合・塗りのある表は HTML で保持する', () => {
+  it('列幅・塗り・列揃え・セル内改行は Markdown の表のまま保持する', () => {
+    const right = (t: string) => ({ type: 'paragraph', attrs: { textAlign: 'right' }, content: [text(t)] });
+    const lines = p(text('上'), { type: 'hardBreak' }, text('下'));
+    const fill = cssValue('background-color', '#dbe9f7');
+    const md = roundTrip(
+      table(
+        row(cell('tableHeader', '品名', { colwidth: [120] }), { type: 'tableHeader', content: [right('金額')] }),
+        row({ type: 'tableCell', attrs: { colwidth: [120], backgroundColor: fill }, content: [lines] }, {
+          type: 'tableCell',
+          content: [right('100')],
+        }),
+      ),
+    );
+    expect(md).toContain('<!-- table {"widths":[120,null],');
+    expect(md).toContain('| --- | ---: |\n| 上<br>下 | 100 |');
+    expect(md).not.toContain('<table');
+  });
+
+  it('日本語に隣接する太字があっても表は Markdown のまま', () => {
+    const bold = p(text('は'), text('「重要」', { type: 'bold' }), text('です'));
+    const md = roundTrip(table(row(cell('tableHeader', 'a')), row({ type: 'tableCell', content: [bold] })));
+    expect(md).toContain('| は<strong>「重要」</strong>です |');
+  });
+
+  it('行を追加して列幅が欠けたセルは、列の幅にそろえる', () => {
+    const doc = schema.nodeFromJSON({
+      type: 'doc',
+      content: [table(row(cell('tableHeader', 'a', { colwidth: [90] })), row(cell('tableCell', 'b')))],
+    });
+    const md = docToMarkdown(doc);
+    expect(md).not.toContain('<table');
+    expect(markdownToDoc(md, schema).firstChild!.lastChild!.firstChild!.attrs.colwidth).toEqual([90]);
+  });
+
+  it('表の後ろの空段落と余分な空行は出力しない', () => {
+    const doc = schema.nodeFromJSON({
+      type: 'doc',
+      content: [table(row(cell('tableHeader', 'a'))), { type: 'paragraph' }],
+    });
+    expect(docToMarkdown(doc)).toBe('| a |\n| --- |\n');
+  });
+
+  it('結合した表は行ごとに改行した HTML で保持する', () => {
     const md = roundTrip(
       table(
         row(cell('tableHeader', '見出し', { colspan: 2 })),
         row(cell('tableCell', 'A', { backgroundColor: 'rgb(219, 233, 247)' }), cell('tableCell', 'B', { colwidth: [120] })),
       ),
     );
-    expect(md).toContain('<table');
+    expect(md).toContain('<table>\n<tbody>\n<tr>\n<th colspan="2"><p>見出し</p></th>\n</tr>');
   });
 
   it('日本語に隣接する太字が壊れない', () => {

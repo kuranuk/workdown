@@ -6,18 +6,21 @@
 import MarkdownIt from 'markdown-it';
 import { MarkdownSerializer, type MarkdownSerializerState } from 'prosemirror-markdown';
 import { DOMParser as PMDOMParser, DOMSerializer, Fragment, type Node as PMNode, type Schema } from '@tiptap/pm/model';
+import { applyTableComments, canonicalize, markdownColumns, tableComment } from './tables';
 
 const md = new MarkdownIt({ html: true });
 
 export function markdownToDoc(source: string, schema: Schema): PMNode {
   // DOMParser で作る文書はスクリプトを実行せず、画像も読み込まない
-  const body = new DOMParser().parseFromString(md.render(source), 'text/html').body;
+  // <body> を明示しないと、先頭のコメントが body の外に出てしまう
+  const body = new DOMParser().parseFromString(`<body>${md.render(source)}`, 'text/html').body;
   normalize(body);
-  return PMDOMParser.fromSchema(schema).parse(body);
+  return canonicalize(PMDOMParser.fromSchema(schema).parse(body));
 }
 
 /** markdown-it の出力を TipTap の HTML 表現に合わせる */
 function normalize(body: HTMLElement) {
+  applyTableComments(body);
   body.querySelectorAll('pre > code').forEach((code) => {
     // コードブロック末尾の改行は markdown-it が足したもの
     const last = code.lastChild;
@@ -66,49 +69,28 @@ function toHtml(node: PMNode): string {
     el.getAttribute('style'); // Chrome は読み出すまで属性を消せないことがある
     el.removeAttribute('style');
   });
-  // 空行があると Markdown の HTML ブロックが途切れるので、改行は実体参照にする
-  return box.innerHTML.replace(/\n/g, '&#10;');
+  // 空行があると Markdown の HTML ブロックが途切れるので、本文中の改行は実体参照にする
+  const html = box.innerHTML.replace(/\n/g, '&#10;');
+  // 表は差分が行単位で出るように、行とセルごとに改行する
+  return html.replace(/<(?:table|tbody|tr)\b[^>]*>|<\/(?:td|th|tr|tbody)>/g, '$&\n').replace(/\n$/, '');
 }
 
 const htmlBlock = (state: MarkdownSerializerState, node: PMNode) => {
-  state.write(toHtml(node));
+  state.write();
+  state.text(toHtml(node), false);
   state.closeBlock(node);
 };
 
 const aligned = (node: PMNode) => node.attrs.textAlign && node.attrs.textAlign !== 'left';
-
-/** GFM の表で表せるか */
-function isSimpleTable(table: PMNode): boolean {
-  let simple = true;
-  table.forEach((row, _o, r) => {
-    row.forEach((cell) => {
-      const a = cell.attrs;
-      if (
-        cell.type.name !== (r === 0 ? 'tableHeader' : 'tableCell') ||
-        a.colspan > 1 ||
-        a.rowspan > 1 ||
-        a.colwidth ||
-        a.backgroundColor ||
-        cell.childCount !== 1 ||
-        cell.firstChild!.type.name !== 'paragraph' ||
-        aligned(cell.firstChild!)
-      )
-        simple = false;
-      cell.firstChild?.forEach((child) => {
-        if (child.type.name === 'hardBreak') simple = false;
-      });
-    });
-  });
-  return simple;
-}
 
 const escapeHtml = (text: string) => text.replace(/&(?=#?\w+;)/g, '&amp;').replace(/<(?=[a-zA-Z/!?])/g, '&lt;');
 
 const wrap = (tag: string) => ({ open: `<${tag}>`, close: `</${tag}>`, mixable: true });
 const attr = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 
-const serializer = new MarkdownSerializer(
-  {
+type Specs = ConstructorParameters<typeof MarkdownSerializer>;
+
+const nodes: Specs[0] = {
     paragraph(state, node) {
       if (aligned(node) || !node.childCount) return htmlBlock(state, node);
       state.renderInline(node);
@@ -172,7 +154,13 @@ const serializer = new MarkdownSerializer(
       state.write(`![${state.esc(alt ?? '')}](${src.replace(/[() ]/g, (c: string) => encodeURIComponent(c).replace('(', '%28').replace(')', '%29'))}${t})`);
     },
     table(state, node) {
-      if (!isSimpleTable(node)) return htmlBlock(state, node);
+      const align = markdownColumns(node);
+      if (!align) return htmlBlock(state, node);
+      const comment = tableComment(node);
+      if (comment) {
+        state.write(comment);
+        state.ensureNewLine();
+      }
       node.forEach((row, _o, r) => {
         const cells: string[] = [];
         row.forEach((cell) => {
@@ -181,20 +169,24 @@ const serializer = new MarkdownSerializer(
           state.write();
           const from = s.out.length;
           state.renderInline(cell.firstChild!, false);
-          cells.push(s.out.slice(from).replace(/\|/g, '\\|'));
+          // セル内の改行は表の行を分けられないので <br> にする
+          const delim = (state as unknown as { delim: string }).delim;
+          cells.push(s.out.slice(from).split(`\\\n${delim}`).join('<br>').replace(/\|/g, '\\|'));
           s.out = s.out.slice(0, from);
         });
         state.write(`| ${cells.join(' | ')} |`);
         state.ensureNewLine();
         if (r === 0) {
-          state.write(`|${' --- |'.repeat(row.childCount)}`);
+          const rule = align.map((a) => (a === 'center' ? ':---:' : a === 'right' ? '---:' : '---'));
+          state.write(`| ${rule.join(' | ')} |`);
           state.ensureNewLine();
         }
       });
       state.closeBlock(node);
     },
-  },
-  {
+};
+
+const marks: Specs[1] = {
     bold: { open: '**', close: '**', mixable: true, expelEnclosingWhitespace: true },
     italic: { open: '*', close: '*', mixable: true, expelEnclosingWhitespace: true },
     strike: { open: '~~', close: '~~', mixable: true, expelEnclosingWhitespace: true },
@@ -232,8 +224,7 @@ const serializer = new MarkdownSerializer(
       close: (_s, _m, parent, index) => ticksFor(parent.child(index - 1), 1),
       escape: false,
     },
-  },
-);
+  }
 
 function ticksFor(node: PMNode, side: number) {
   const runs = node.text?.match(/`+/g) ?? [];
@@ -243,23 +234,47 @@ function ticksFor(node: PMNode, side: number) {
   return side < 0 ? `${ticks} ` : ` ${ticks}`;
 }
 
-const serialize = (doc: PMNode) => serializer.serialize(doc, { tightLists: true });
+const serializer = new MarkdownSerializer(nodes, marks);
+
+// 日本語に隣接した **太字** などは Markdown の規則で認識されないため、タグで書く版
+const tagSerializer = new MarkdownSerializer(nodes, {
+  ...marks,
+  bold: wrap('strong'),
+  italic: wrap('em'),
+  strike: wrap('s'),
+});
+
+const options = { tightLists: true };
 
 const sameContent = (source: string, doc: PMNode) => markdownToDoc(source, doc.type.schema).content.eq(doc.content);
 
-export function docToMarkdown(doc: PMNode): string {
+/** 表などの後ろにエディタが自動で置く空の段落は保存しない (開くと再び置かれる) */
+function withoutTrailingParagraph(doc: PMNode): PMNode {
+  const last = doc.lastChild!;
+  const automatic =
+    doc.childCount > 1 &&
+    last.type.name === 'paragraph' &&
+    !last.childCount &&
+    !last.attrs.textAlign &&
+    doc.child(doc.childCount - 2).type.name !== 'paragraph';
+  return automatic ? doc.copy(doc.content.cut(0, doc.content.size - last.nodeSize)) : doc;
+}
+
+export function docToMarkdown(source: PMNode): string {
+  const doc = withoutTrailingParagraph(canonicalize(source));
   const { schema } = doc.type;
   const blocks: string[] = [];
   let previous = '';
   doc.forEach((block) => {
     const single = schema.topNodeType.create(null, Fragment.from(block));
-    let out = serialize(single);
-    // Markdown で正しく読み戻せないブロック (日本語に隣接した太字など) は HTML にする
+    let out = serializer.serialize(single, options);
+    if (!sameContent(out, single)) out = tagSerializer.serialize(single, options);
+    // それでも正しく読み戻せないブロックは HTML にする
     if (!sameContent(out, single)) out = toHtml(block);
     // 同じ種類のリストが続くと1つに結合されるので区切る
     if (block.type.name === previous && previous.endsWith('List')) blocks.push('<!-- -->');
     previous = block.type.name;
-    blocks.push(out);
+    blocks.push(out.replace(/\n+$/, ''));
   });
   const result = blocks.join('\n\n') + '\n';
   if (sameContent(result, doc)) return result;

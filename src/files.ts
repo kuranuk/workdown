@@ -7,6 +7,7 @@ export interface OpenedFile {
 type PickerWindow = Window & {
   showOpenFilePicker?: (options: object) => Promise<FileSystemFileHandle[]>;
   showSaveFilePicker?: (options: object) => Promise<FileSystemFileHandle>;
+  showDirectoryPicker?: (options: object) => Promise<FileSystemDirectoryHandle>;
 };
 const picker = window as PickerWindow;
 
@@ -38,6 +39,17 @@ export async function openDocument(): Promise<OpenedFile | null> {
   }
   const file = await chooseFile('.wd,.md,.markdown');
   return file && { file };
+}
+
+export const canUseFolders = () => 'showDirectoryPicker' in window;
+
+export async function chooseDirectory(): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    return await picker.showDirectoryPicker!({ mode: 'readwrite' });
+  } catch (e) {
+    if (isAbort(e)) return null;
+    throw e;
+  }
 }
 
 /** 保存先を返す。キャンセルされたら null */
